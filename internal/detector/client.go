@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -130,12 +131,26 @@ func (c *Client) roundTrip(ctx context.Context, cn *conn, req detection.Request)
 	}
 	res, err := t1k.DetectRequest(cn, req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("t1k request: %w", trimEmptyWraps(err))
 	}
 	if cn.r.Buffered() > 0 {
 		return nil, errTrailingData
 	}
 	return res, nil
+}
+
+// trimEmptyWraps 去掉 t1k-go 用空消息做的层层包装，否则错误打印出来是
+// ": : : read tcp ..." 这样的形式。只剥掉外层，底层错误原样保留，
+// errors.Is 和 errors.As 的结果不变。
+func trimEmptyWraps(err error) error {
+	for strings.HasPrefix(err.Error(), ": ") {
+		inner := errors.Unwrap(err)
+		if inner == nil {
+			break
+		}
+		err = inner
+	}
+	return err
 }
 
 // Ping 检查 detector 的 TCP 端口是否可连。
@@ -194,7 +209,7 @@ func (c *Client) heartbeat(cn *conn) error {
 		return err
 	}
 	if err := t1k.DoHeartbeat(cn); err != nil {
-		return err
+		return trimEmptyWraps(err)
 	}
 	if cn.r.Buffered() > 0 {
 		return errTrailingData

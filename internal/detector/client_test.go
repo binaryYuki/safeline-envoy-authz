@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -284,6 +285,10 @@ func TestClientDetectTimeout(t *testing.T) {
 	}
 	if !IsTimeout(err) {
 		t.Errorf("IsTimeout(%v) = false, want true", err)
+	}
+	// t1k-go 的空包装要被剥掉，日志里才读得懂。
+	if msg := err.Error(); !strings.HasPrefix(msg, "t1k request: read tcp ") {
+		t.Errorf("error message = %q, want it to start with the underlying read error", msg)
 	}
 	if elapsed > 1500*time.Millisecond {
 		t.Errorf("Detect took %s, want about 100ms", elapsed)
