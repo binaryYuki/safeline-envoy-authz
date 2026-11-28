@@ -1,0 +1,189 @@
+// Package config 从环境变量读取并校验配置。
+package config
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"strconv"
+	"time"
+
+	"github.com/binaryYuki/safeline-envoy-authz/internal/authz"
+)
+
+// 各配置项的环境变量名。
+const (
+	EnvDetectorAddr   = "DETECTOR_ADDR"
+	EnvGRPCListen     = "GRPC_LISTEN"
+	EnvHTTPListen     = "HTTP_LISTEN"
+	EnvMode           = "T1K_MODE"
+	EnvDetectTimeout  = "DETECT_TIMEOUT"
+	EnvPoolSize       = "POOL_SIZE"
+	EnvXFFTrustedHops = "XFF_TRUSTED_HOPS"
+	EnvMaxBodyBytes   = "MAX_BODY_BYTES"
+	EnvLogLevel       = "LOG_LEVEL"
+)
+
+const (
+	maxPoolSize     = 1024
+	maxTrustedHops  = 32
+	maxBodyBytesCap = 64 << 20
+)
+
+// Config 是服务的全部配置。
+type Config struct {
+	// DetectorAddr 是 detector 的 T1K 地址。
+	DetectorAddr string
+	// GRPCListen 是 ext_authz gRPC 的监听地址。
+	GRPCListen string
+	// HTTPListen 是健康检查、canary 和 metrics 的监听地址。
+	HTTPListen string
+	// Mode 是检测到攻击后的处理方式。
+	Mode authz.Mode
+	// DetectTimeout 是单次检测的总超时（含取连接）。
+	DetectTimeout time.Duration
+	// PoolSize 是到 detector 的最大长连接数。
+	PoolSize int
+	// XFFTrustedHops 与网关 ClientTrafficPolicy 的 numTrustedHops 保持一致。
+	XFFTrustedHops int
+	// MaxBodyBytes 是送给 detector 的请求体上限。
+	MaxBodyBytes int
+	// LogLevel 是日志级别。
+	LogLevel slog.Level
+}
+
+// Default 返回各配置项的默认值。
+func Default() Config {
+	return Config{
+		DetectorAddr:   "safeline-detector:8000",
+		GRPCListen:     ":9000",
+		HTTPListen:     ":8081",
+		Mode:           authz.ModeMonitor,
+		DetectTimeout:  500 * time.Millisecond,
+		PoolSize:       32,
+		XFFTrustedHops: 1,
+		MaxBodyBytes:   131072,
+		LogLevel:       slog.LevelInfo,
+	}
+}
+
+// FromEnv 读取环境变量，没有设置（或为空）的用默认值。
+// 所有不合法的配置项会一次性报出来。
+func FromEnv(getenv func(string) string) (Config, error) {
+	cfg := Default()
+	var errs []error
+	fail := func(name string, err error) {
+		errs = append(errs, fmt.Errorf("%s: %w", name, err))
+	}
+
+	if v := getenv(EnvDetectorAddr); v != "" {
+		cfg.DetectorAddr = v
+	}
+	if err := validateAddr(cfg.DetectorAddr, true); err != nil {
+		fail(EnvDetectorAddr, err)
+	}
+
+	if v := getenv(EnvGRPCListen); v != "" {
+		cfg.GRPCListen = v
+	}
+	if err := validateAddr(cfg.GRPCListen, false); err != nil {
+		fail(EnvGRPCListen, err)
+	}
+
+	if v := getenv(EnvHTTPListen); v != "" {
+		cfg.HTTPListen = v
+	}
+	if err := validateAddr(cfg.HTTPListen, false); err != nil {
+		fail(EnvHTTPListen, err)
+	}
+
+	if v := getenv(EnvMode); v != "" {
+		mode, err := authz.ParseMode(v)
+		if err != nil {
+			fail(EnvMode, err)
+		} else {
+			cfg.Mode = mode
+		}
+	}
+
+	if v := getenv(EnvDetectTimeout); v != "" {
+		d, err := time.ParseDuration(v)
+		switch {
+		case err != nil:
+			fail(EnvDetectTimeout, err)
+		case d <= 0:
+			fail(EnvDetectTimeout, fmt.Errorf("must be positive, got %s", d))
+		default:
+			cfg.DetectTimeout = d
+		}
+	}
+
+	if v := getenv(EnvPoolSize); v != "" {
+		n, err := parseInt(v, 1, maxPoolSize)
+		if err != nil {
+			fail(EnvPoolSize, err)
+		} else {
+			cfg.PoolSize = n
+		}
+	}
+
+	if v := getenv(EnvXFFTrustedHops); v != "" {
+		n, err := parseInt(v, 0, maxTrustedHops)
+		if err != nil {
+			fail(EnvXFFTrustedHops, err)
+		} else {
+			cfg.XFFTrustedHops = n
+		}
+	}
+
+	if v := getenv(EnvMaxBodyBytes); v != "" {
+		n, err := parseInt(v, 0, maxBodyBytesCap)
+		if err != nil {
+			fail(EnvMaxBodyBytes, err)
+		} else {
+			cfg.MaxBodyBytes = n
+		}
+	}
+
+	if v := getenv(EnvLogLevel); v != "" {
+		var level slog.Level
+		if err := level.UnmarshalText([]byte(v)); err != nil {
+			fail(EnvLogLevel, err)
+		} else {
+			cfg.LogLevel = level
+		}
+	}
+
+	if len(errs) > 0 {
+		return Config{}, errors.Join(errs...)
+	}
+	return cfg, nil
+}
+
+func parseInt(s string, lo, hi int) (int, error) {
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, fmt.Errorf("%q is not an integer", s)
+	}
+	if n < lo || n > hi {
+		return 0, fmt.Errorf("must be between %d and %d, got %d", lo, hi, n)
+	}
+	return n, nil
+}
+
+// validateAddr 检查 host:port 形式的地址。监听地址允许省略 host（如 ":9000"），
+// 要连接的地址不允许。
+func validateAddr(addr string, requireHost bool) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("%q is not a host:port address", addr)
+	}
+	if requireHost && host == "" {
+		return fmt.Errorf("%q has no host", addr)
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 0 || n > 65535 {
+		return fmt.Errorf("%q has an invalid port", addr)
+	}
+	return nil
+}
