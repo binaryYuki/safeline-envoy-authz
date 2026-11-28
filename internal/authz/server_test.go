@@ -399,7 +399,7 @@ func TestCheckAttackDoesNotUseT1KGoLogging(t *testing.T) {
 
 func TestDenyResponseBody(t *testing.T) {
 	denied := denyResponse(405, attackResult()).GetDeniedResponse()
-	want := `{"event_id":"` + testEventID + `","message":"blocked by Chaitin SafeLine Web Application Firewall","status":405,"success":false}`
+	want := `{"event_id":"` + testEventID + `","message":"Paws up! This request was caught by CatYuki PawPatrol.","status":405,"success":false}`
 	if denied.GetBody() != want {
 		t.Errorf("body = %s\nwant   %s", denied.GetBody(), want)
 	}

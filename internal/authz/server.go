@@ -55,7 +55,7 @@ const (
 	failDetectTimeout = "detect_timeout"
 	failUnknownAction = "unknown_action"
 
-	blockMessage      = "blocked by Chaitin SafeLine Web Application Firewall"
+	blockMessage      = "Paws up! This request was caught by CatYuki PawPatrol."
 	fallbackBlockBody = `{"event_id":"","message":"` + blockMessage + `","status":403,"success":false}`
 )
 
