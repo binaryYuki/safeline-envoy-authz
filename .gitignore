@@ -1,0 +1,8 @@
+/bin/
+*.log
+*.pid
+*.test
+*.out
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,262 @@
+// Package authz 实现 Envoy 的 gRPC ext_authz 服务：把请求交给雷池 detector 检测，
+// 按模式放行或拦截。任何内部错误都 fail-open。
+package authz
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"runtime/debug"
+	"time"
+
+	"github.com/chaitin/t1k-go/detection"
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
+	typev3 "github.com/envoyproxy/go-control-plane/envoy/type/v3"
+	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
+	"google.golang.org/grpc/codes"
+
+	"github.com/binaryYuki/safeline-envoy-authz/internal/detector"
+	"github.com/binaryYuki/safeline-envoy-authz/internal/metrics"
+)
+
+// Mode 决定检测到攻击之后的处理方式。
+type Mode string
+
+const (
+	// ModeMonitor 只记录，始终放行。
+	ModeMonitor Mode = "monitor"
+	// ModeBlock 在 detector 判定为攻击时拦截。
+	ModeBlock Mode = "block"
+)
+
+// ParseMode 解析 T1K_MODE 的取值。
+func ParseMode(s string) (Mode, error) {
+	switch Mode(s) {
+	case ModeMonitor, ModeBlock:
+		return Mode(s), nil
+	default:
+		return "", fmt.Errorf("invalid mode %q (want %q or %q)", s, ModeMonitor, ModeBlock)
+	}
+}
+
+const (
+	// DefaultWarnInterval 是同类故障日志的最小间隔。
+	DefaultWarnInterval = 10 * time.Second
+
+	attackLogMessage = "safeline_detect"
+	maxLoggedLen     = 2048
+
+	// 限速日志的类别，必须是固定常量。
+	failBuildRequest  = "build_request"
+	failDetectError   = "detect_error"
+	failDetectTimeout = "detect_timeout"
+	failUnknownAction = "unknown_action"
+
+	fallbackBlockBody = `{"event_id":"","message":"blocked by Chaitin SafeLine Web Application Firewall","status":403,"success":false}`
+)
+
+// Options 是 Server 的配置。
+type Options struct {
+	Mode         Mode
+	TrustedHops  int
+	MaxBodyBytes int
+	// Logger 为空时使用 slog.Default()。
+	Logger *slog.Logger
+	// Metrics 为空时内部创建一个不对外暴露的实例。
+	Metrics *metrics.Metrics
+	// WarnInterval 是同类故障日志的最小间隔，0 表示用 DefaultWarnInterval。
+	WarnInterval time.Duration
+}
+
+// Server 实现 envoy.service.auth.v3.Authorization。
+type Server struct {
+	authv3.UnimplementedAuthorizationServer
+
+	det     detector.Detector
+	mode    Mode
+	reqOpts RequestOptions
+	log     *slog.Logger
+	metrics *metrics.Metrics
+	limiter *logLimiter
+}
+
+// NewServer 创建 ext_authz 服务。
+func NewServer(det detector.Detector, opts Options) *Server {
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	m := opts.Metrics
+	if m == nil {
+		m = metrics.New()
+	}
+	interval := opts.WarnInterval
+	if interval <= 0 {
+		interval = DefaultWarnInterval
+	}
+	mode := opts.Mode
+	if mode != ModeBlock {
+		mode = ModeMonitor
+	}
+	return &Server{
+		det:     det,
+		mode:    mode,
+		reqOpts: RequestOptions{TrustedHops: opts.TrustedHops, MaxBodyBytes: opts.MaxBodyBytes},
+		log:     logger,
+		metrics: m,
+		limiter: newLogLimiter(interval),
+	}
+}
+
+// Check 检测一个请求。它从不返回 gRPC 错误：检测链路上的任何问题都按放行处理。
+func (s *Server) Check(ctx context.Context, req *authv3.CheckRequest) (resp *authv3.CheckResponse, rpcErr error) {
+	start := time.Now()
+	defer func() {
+		if r := recover(); r != nil {
+			s.metrics.Observe(metrics.ResultError, time.Since(start))
+			s.log.Error("panic in Check, failing open", "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+			resp, rpcErr = allowResponse(), nil
+		}
+	}()
+
+	detReq, info, err := BuildRequest(req, s.reqOpts)
+	if err != nil {
+		s.metrics.Observe(metrics.ResultError, time.Since(start))
+		s.warn(failBuildRequest, "cannot build detection request, failing open", info, slog.String("error", err.Error()))
+		return allowResponse(), nil
+	}
+
+	res, err := s.det.Detect(ctx, detReq)
+	elapsed := time.Since(start)
+	if err != nil {
+		result, category, msg := metrics.ResultError, failDetectError, "detection failed, failing open"
+		if detector.IsTimeout(err) {
+			result, category, msg = metrics.ResultTimeout, failDetectTimeout, "detection timed out, failing open"
+		}
+		s.metrics.Observe(result, elapsed)
+		s.warn(category, msg, info, slog.String("error", err.Error()))
+		return allowResponse(), nil
+	}
+
+	switch detector.Classify(res) {
+	case detector.VerdictPass:
+		s.metrics.Observe(metrics.ResultPass, elapsed)
+		return allowResponse(), nil
+	case detector.VerdictAttack:
+		s.metrics.Observe(metrics.ResultDetect, elapsed)
+		return s.onAttack(ctx, res, info), nil
+	default:
+		s.metrics.Observe(metrics.ResultUnknown, elapsed)
+		s.warn(failUnknownAction, "detector returned an unknown action (policy probably not loaded), failing open",
+			info, slog.String("action", actionString(res)))
+		return allowResponse(), nil
+	}
+}
+
+// onAttack 记录攻击日志，并按模式决定放行还是拦截。
+func (s *Server) onAttack(ctx context.Context, res *detection.Result, info RequestInfo) *authv3.CheckResponse {
+	status := blockStatus(res)
+	action := string(ModeMonitor)
+	if s.mode == ModeBlock {
+		action = string(ModeBlock)
+	}
+	s.log.LogAttrs(ctx, slog.LevelInfo, attackLogMessage,
+		slog.String("mode", string(s.mode)),
+		slog.String("action", action),
+		slog.String("event_id", res.EventID()),
+		slog.Int("status", status),
+		slog.String("method", truncate(info.Method)),
+		slog.String("host", truncate(info.Host)),
+		slog.String("path", truncate(info.Path)),
+		slog.String("client_ip", info.ClientIP),
+		slog.String("xff", truncate(info.XFF)),
+		slog.String("request_id", info.RequestID),
+	)
+	if s.mode != ModeBlock {
+		return allowResponse()
+	}
+	return denyResponse(status, res)
+}
+
+// warn 输出一条限速的故障日志。
+func (s *Server) warn(category, msg string, info RequestInfo, extra slog.Attr) {
+	ok, suppressed := s.limiter.allow(category)
+	if !ok {
+		return
+	}
+	s.log.LogAttrs(context.Background(), slog.LevelWarn, msg,
+		slog.String("category", category),
+		extra,
+		slog.Int("suppressed", suppressed),
+		slog.String("method", truncate(info.Method)),
+		slog.String("host", truncate(info.Host)),
+		slog.String("path", truncate(info.Path)),
+	)
+}
+
+// blockStatus 返回拦截时使用的 HTTP 状态码。Envoy 会校验状态码必须是它认识的枚举值，
+// 所以 detector 给出的值不合法时退回 403。
+func blockStatus(res *detection.Result) int {
+	code := res.StatusCode()
+	if code < 200 || code > 599 {
+		return http.StatusForbidden
+	}
+	if _, known := typev3.StatusCode_name[int32(code)]; !known {
+		return http.StatusForbidden
+	}
+	return code
+}
+
+func actionString(res *detection.Result) string {
+	if res == nil {
+		return ""
+	}
+	return fmt.Sprintf("%q", res.Head)
+}
+
+func truncate(s string) string {
+	if len(s) <= maxLoggedLen {
+		return s
+	}
+	return s[:maxLoggedLen]
+}
+
+func allowResponse() *authv3.CheckResponse {
+	return &authv3.CheckResponse{
+		Status:       &rpcstatus.Status{Code: int32(codes.OK)},
+		HttpResponse: &authv3.CheckResponse_OkResponse{OkResponse: &authv3.OkHttpResponse{}},
+	}
+}
+
+func denyResponse(status int, res *detection.Result) *authv3.CheckResponse {
+	msg := res.BlockMessage()
+	msg["status"] = status
+	body := fallbackBlockBody
+	if encoded, err := json.Marshal(msg); err == nil {
+		body = string(encoded)
+	}
+	return &authv3.CheckResponse{
+		Status: &rpcstatus.Status{Code: int32(codes.PermissionDenied)},
+		HttpResponse: &authv3.CheckResponse_DeniedResponse{
+			DeniedResponse: &authv3.DeniedHttpResponse{
+				Status: &typev3.HttpStatus{Code: typev3.StatusCode(int32(status))},
+				Headers: []*corev3.HeaderValueOption{
+					overwriteHeader("content-type", "application/json"),
+					// 避免 CDN 把拦截页缓存下来。
+					overwriteHeader("cache-control", "no-store"),
+				},
+				Body: body,
+			},
+		},
+	}
+}
+
+func overwriteHeader(key, value string) *corev3.HeaderValueOption {
+	return &corev3.HeaderValueOption{
+		Header:       &corev3.HeaderValue{Key: key, Value: value},
+		AppendAction: corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD,
+	}
+}

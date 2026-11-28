@@ -8,7 +8,7 @@
   - `on: push`（所有分支）、`pull_request`、`tags: v*`。
   - **test** job：`setup-go`（stable，开缓存）→ `go mod tidy` → 如果 `go.sum` 或 `go.mod` 有变化，main 分支上的 push 由 bot 提交回去，PR 则失败并提示 → `go vet ./...` → `go test -race ./...`。
   - **image** job（依赖 test，只在 main 分支和 tag 上运行）：`docker/setup-qemu-action`、`setup-buildx-action`、`login-action`、`metadata-action`（标签见 requirements N2）、`build-push-action`，`platforms: linux/amd64,linux/arm64`，开 GHA 缓存。
-  - 镜像仓库地址和登录方式见 open-questions.md Q1。在决定之前，image job 只构建不推送（`push: false`）。
+  - 镜像推到 GHCR（open-questions.md Q1 已决定）。image job 在所有分支和 PR 上都构建，用来验证 Dockerfile，但只在 main 分支和 tag 上推送。
 - `Dockerfile`：`golang:<stable>-alpine` 作为构建阶段，用 `--platform=$BUILDPLATFORM`，交叉编译 `GOOS=$TARGETOS GOARCH=$TARGETARCH CGO_ENABLED=0`，`-trimpath -ldflags="-s -w"`；运行阶段用 `gcr.io/distroless/static-debian12:nonroot`，`EXPOSE 9000 8081`。
 
 ## 第 2 步：核心逻辑和单元测试
@@ -26,6 +26,7 @@
 ## 第 4 步：CI 集成测试
 - 在 workflow 里用 service container 启动 `chaitin/safeline-detector-g:<版本>`（amd64）。detector 默认只监听 unix socket，要改成 TCP 8000：参考 context.md 里覆盖 `detector.yml` 的写法，可以通过挂载文件或自定义 entrypoint 实现。
 - 启动 safeline-envoy-authz，用 `grpcurl`（或一个 Go 测试客户端）发一个 `Check` 请求，断言返回 OK；访问 `/canary`，断言返回 503（单独运行的 detector 没有策略，这是**预期行为**）；访问 `/readyz`，断言返回 200。
+- 实际做法：detector 用 `scripts/ci-start-detector.sh` 以 `docker run` 启动（service container 不方便改 entrypoint 的参数），集成测试是 `test/integration` 下带 `integration` build tag 的 Go 测试。单独运行的 detector 返回的是未知动作 `,` 而不是放行，所以断言的是"往返成功且没有被拦截"。
 - 如果在 CI 里跑 detector 太麻烦（koopa 会因为找不到 mgt 而定期退出，见 context.md），可以直接把 entrypoint 换成 `snserver -c ...`。这一步可以放宽为"尽力而为"，但要在 PR 描述里说明。
 
 ## 第 5 步：发布

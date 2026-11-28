@@ -1,0 +1,219 @@
+name: ci
+
+# 所有编译、测试和镜像构建都在这里完成，开发机上不编译。
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  DETECTOR_IMAGE: chaitin/safeline-detector-g:9.4.7
+
+jobs:
+  test:
+    name: vet and unit tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # 把 go mod tidy 的结果提交回分支
+    outputs:
+      gomod_changed: ${{ steps.tidy.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+
+      # go.sum 由 CI 生成：分支上的 push 自动提交回去，PR 和 tag 上不一致则失败。
+      - name: go mod tidy
+        id: tidy
+        run: |
+          go mod tidy
+          if [ -z "$(git status --porcelain -- go.mod go.sum)" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          git --no-pager diff -- go.mod
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_TYPE" = "branch" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add go.mod go.sum
+            git commit -m "chore: go mod tidy"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+            echo "::notice::go.mod/go.sum 已由 CI 更新并提交回 ${GITHUB_REF_NAME}，后续 job 在下一次 push 时运行。"
+          else
+            echo "::error::go.mod/go.sum 与 go mod tidy 的结果不一致。请先把改动推到分支上，让 CI 自动提交。"
+            exit 1
+          fi
+
+      - name: go mod verify
+        run: go mod verify
+
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::以下文件需要 gofmt："
+            echo "$unformatted"
+            gofmt -d .
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet -tags integration ./...
+
+      - name: go test
+        run: go test -race -count=1 ./...
+
+  integration:
+    name: integration (real detector)
+    needs: test
+    if: needs.test.outputs.gomod_changed != 'true'
+    runs-on: ubuntu-latest # detector 镜像只有 amd64
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+
+      - name: Build
+        run: CGO_ENABLED=0 go build -trimpath -o bin/safeline-envoy-authz ./cmd/safeline-envoy-authz
+
+      - name: Start detector (snserver only, no policy)
+        run: scripts/ci-start-detector.sh safeline-detector 8000
+
+      # 用 block 模式启动：没有策略的 detector 不应该导致任何请求被拦截。
+      - name: Start safeline-envoy-authz
+        env:
+          DETECTOR_ADDR: 127.0.0.1:8000
+          T1K_MODE: block
+          LOG_LEVEL: debug
+        run: |
+          nohup ./bin/safeline-envoy-authz > authz.log 2>&1 &
+          echo $! > authz.pid
+          # detector 加载规则需要几秒；canary 不再返回 502 说明 T1K 往返已经通了。
+          for i in $(seq 1 90); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8081/canary || true)"
+            if [ "$code" = "503" ] || [ "$code" = "200" ]; then
+              echo "detector answered after ${i}s (canary=${code})"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::detector did not answer T1K within 90s (last canary status: ${code})"
+          exit 1
+
+      - name: T1K round trip against a detector without policy
+        env:
+          DETECTOR_STATE: up
+        run: go test -tags integration -count=1 -v ./test/integration/
+
+      - name: Fail-open when the detector is down
+        env:
+          DETECTOR_STATE: down
+        run: |
+          docker stop safeline-detector
+          go test -tags integration -count=1 -v ./test/integration/
+
+      - name: Graceful shutdown on SIGTERM
+        run: |
+          pid="$(cat authz.pid)"
+          kill -TERM "$pid"
+          for i in $(seq 1 15); do
+            if ! kill -0 "$pid" 2>/dev/null; then
+              grep -q '"msg":"stopped"' authz.log || { echo "::error::process exited without a clean shutdown"; exit 1; }
+              echo "exited cleanly after ${i}s"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::process still running 15s after SIGTERM"
+          exit 1
+
+      - name: Logs
+        if: always()
+        run: |
+          echo "::group::safeline-envoy-authz"
+          cat authz.log || true
+          echo "::endgroup::"
+          echo "::group::detector"
+          docker logs safeline-detector 2>&1 | grep -v 'failed to send web log' | tail -n 100 || true
+          echo "::endgroup::"
+
+  image:
+    name: image (linux/amd64, linux/arm64)
+    needs: [test, integration]
+    if: needs.test.outputs.gomod_changed != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      # 只有 main 分支和 v* tag 才推送；其他分支和 PR 只验证能构建。
+      PUSH: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-qemu-action@v4
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        if: env.PUSH == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 标签：sha-<短 commit>、vX.Y.Z（打 tag 时）、latest（main 和 tag）。
+      - uses: docker/metadata-action@v6
+        id: meta
+        with:
+          images: ghcr.io/${{ github.repository }}
+          flavor: latest=false
+          tags: |
+            type=sha,prefix=sha-,format=short
+            type=ref,event=tag
+            type=raw,value=latest,enable=${{ env.PUSH == 'true' }}
+
+      - uses: docker/build-push-action@v7
+        id: build
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ env.PUSH == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Summary
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          {
+            if [ "$PUSH" = "true" ]; then
+              echo "### 已推送镜像"
+              echo
+              echo "digest: \`${DIGEST}\`"
+            else
+              echo "### 仅构建，未推送"
+            fi
+            echo
+            echo '```'
+            echo "$TAGS"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

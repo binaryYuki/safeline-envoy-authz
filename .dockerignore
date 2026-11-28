@@ -1,0 +1,6 @@
+# 镜像构建只需要 go.mod、go.sum、cmd/ 和 internal/
+*
+!go.mod
+!go.sum
+!cmd
+!internal
