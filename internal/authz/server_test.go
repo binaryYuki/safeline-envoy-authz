@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"log/slog"
 	"strings"
 	"sync"
@@ -17,7 +18,8 @@ import (
 	"github.com/binaryYuki/safeline-envoy-authz/internal/metrics"
 )
 
-const testEventID = "e1impksyjq0gl92le6odi0fnobi270cj"
+// detector 把我们传的 UUID（即 x-request-id）原样作为事件 ID 返回，带 '-'。
+const testEventID = "6f1c2b9a-8e4d-4f30-92ab-45cd00000001"
 
 func attackResult() *detection.Result {
 	return &detection.Result{
@@ -366,4 +368,45 @@ func TestNewServerDefaultsToMonitor(t *testing.T) {
 		t.Fatalf("Check: %v", err)
 	}
 	assertAllowed(t, resp)
+}
+
+// t1k-go 的 EventID()、StatusCode() 解析失败时会用标准库 log 打非结构化日志。
+// 攻击路径上不能再调用它们：标准库 log 在这个测试期间不应该有任何输出。
+func TestCheckAttackDoesNotUseT1KGoLogging(t *testing.T) {
+	var stdlog bytes.Buffer
+	prevOut, prevFlags := log.Writer(), log.Flags()
+	log.SetOutput(&stdlog)
+	t.Cleanup(func() {
+		log.SetOutput(prevOut)
+		log.SetFlags(prevFlags)
+	})
+
+	for _, status := range []string{"403", "not-a-number"} {
+		res := attackResult()
+		res.Body = []byte(status)
+		for _, mode := range []Mode{ModeMonitor, ModeBlock} {
+			env := newTestEnv(&fakeDetector{res: res}, mode)
+			env.check(t, newCheckRequest(nil))
+			if lines := env.logLines(t); len(lines) != 1 || lines[0]["event_id"] != testEventID {
+				t.Errorf("%s/%s: unexpected attack log: %s", mode, status, env.logs)
+			}
+		}
+	}
+	if stdlog.Len() != 0 {
+		t.Errorf("standard library log received output: %q", stdlog.String())
+	}
+}
+
+func TestDenyResponseBody(t *testing.T) {
+	denied := denyResponse(405, attackResult()).GetDeniedResponse()
+	want := `{"event_id":"` + testEventID + `","message":"blocked by Chaitin SafeLine Web Application Firewall","status":405,"success":false}`
+	if denied.GetBody() != want {
+		t.Errorf("body = %s\nwant   %s", denied.GetBody(), want)
+	}
+
+	// detector 没给事件 ID 时，字段仍然存在，只是为空。
+	denied = denyResponse(403, &detection.Result{Head: '?'}).GetDeniedResponse()
+	if denied.GetBody() != fallbackBlockBody {
+		t.Errorf("body without event id = %s\nwant %s", denied.GetBody(), fallbackBlockBody)
+	}
 }

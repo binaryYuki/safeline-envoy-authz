@@ -10,7 +10,11 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"os"
+	"regexp"
+	"strconv"
+	"strings"
 
 	"github.com/chaitin/t1k-go/detection"
 )
@@ -55,6 +59,40 @@ func Classify(res *detection.Result) Verdict {
 	default:
 		return VerdictUnknown
 	}
+}
+
+// eventIDPattern 匹配 detector 在 ExtraBody 里返回的 "<!-- event_id: xxx -->"。
+//
+// detector 直接用 Extra 段里的 UUID 作为事件 ID，而我们传的是 x-request-id，
+// 通常是带 '-' 的 UUID。t1k-go 的 Result.EventID() 只允许 [a-zA-Z0-9]，匹配不上
+// 就返回空串，还会用标准库 log 打一行非结构化日志，所以这里自己解析。
+// 允许的字符与 authz 里 x-request-id 的校验一致，长度上限也一样。
+var eventIDPattern = regexp.MustCompile(`<!--\s*event_id:\s*([A-Za-z0-9_-]{1,128})\s*-->`)
+
+// EventID 返回 detector 给出的事件 ID，没有则返回空串。
+// 不要用 t1k-go 的 Result.EventID()，原因见 eventIDPattern。
+func EventID(res *detection.Result) string {
+	if res == nil || len(res.ExtraBody) == 0 {
+		return ""
+	}
+	m := eventIDPattern.FindSubmatch(res.ExtraBody)
+	if m == nil {
+		return ""
+	}
+	return string(m[1])
+}
+
+// StatusCode 返回 detector 建议的拦截状态码，缺失或不是数字时返回 403。
+// 与 t1k-go 的 Result.StatusCode() 语义相同，但解析失败时不打非结构化日志。
+func StatusCode(res *detection.Result) int {
+	if res == nil {
+		return http.StatusForbidden
+	}
+	code, err := strconv.Atoi(strings.TrimSpace(string(res.Body)))
+	if err != nil {
+		return http.StatusForbidden
+	}
+	return code
 }
 
 // IsTimeout 判断一次检测失败是否由超时引起（等待连接、建连或读写超过截止时间）。

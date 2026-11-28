@@ -87,8 +87,8 @@ func TestCanary(t *testing.T) {
 	}{
 		{
 			"detected",
-			&fakeDetector{res: &detection.Result{Head: '?', Body: []byte("403"), ExtraBody: []byte("<!-- event_id: abc123 -->")}},
-			http.StatusOK, "event_id=abc123",
+			&fakeDetector{res: &detection.Result{Head: '?', Body: []byte("403"), ExtraBody: []byte("<!-- event_id: 0b5e4c1d-aa11-4c2b-9d3e-000000000001 -->")}},
+			http.StatusOK, "event_id=0b5e4c1d-aa11-4c2b-9d3e-000000000001",
 		},
 		{"passed means the policy is gone", &fakeDetector{res: &detection.Result{Head: '.'}}, http.StatusServiceUnavailable, "policy missing"},
 		// 没有加载策略的 detector 实际返回 ','。
