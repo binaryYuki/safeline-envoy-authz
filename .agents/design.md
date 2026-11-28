@@ -78,4 +78,4 @@ t1k-go 自带的连接池（`t1k.Server`）不满足 fail-open：v1.5.0 在构�
 - monitor 模式即使判定为攻击也返回 OK，只记日志。
 
 ## canary（F8）
-构造固定请求：`GET /?id=1%27%20OR%20%271%27%3D%271 HTTP/1.1`，Host 为 `canary.local`，走和 `Check()` 相同的检测路径（同一个连接池），但不受 `T1K_MODE` 影响，也不计入检测指标。判定为攻击（`?`）返回 200；放行或未知动作返回 503；出错返回 502。请求的来源 IP 填 `192.0.2.1`（TEST-NET-1），User-Agent 是 `safeline-envoy-authz-canary`，方便在雷池的日志里识别。gitops 里的 CronJob 或告警会调用它（见 gitops-integration.md）。
+构造固定请求：`GET /?id=1%27%20OR%20%271%27%3D%271 HTTP/1.1`，Host 为 `canary.local`，走和 `Check()` 相同的检测路径（同一个连接池），但不受 `T1K_MODE` 影响，也不计入检测指标。判定为攻击（`?`）返回 200；放行或未知动作返回 503；出错返回 502。请求的来源 IP 填 `192.0.2.1`（TEST-NET-1），User-Agent 是 `safeline-envoy-authz-canary`，方便在雷池的日志里识别。它只用于手动排查，不定时调用：每次调用都会在雷池里留下一条攻击记录。日常发现策略丢失靠 `unknown` 指标告警（见 open-questions.md Q2）。

@@ -46,7 +46,9 @@ gRPC ext_authz 默认把**所有请求头**都转发给鉴权服务，不需要�
 | `GET /canary` | 用一条固定的 SQL 注入请求实际检测一次，不受 `T1K_MODE` 影响。识别出来 200；没识别出来 503（策略丢了）；检测失败 502。body 里写明原因 |
 | `GET /metrics` | Prometheus 文本格式 |
 
-detector 的检测策略由 safeline-mgt 推送，只存在内存里；detector 单独重启后策略就丢了。在 fail-open 加 monitor 模式下这种失效完全看不出来，所以需要定期调用 `/canary`。注意每次调用都会在雷池里留下一条攻击记录（来源 IP 是 `192.0.2.1`，User-Agent 是 `safeline-envoy-authz-canary`）。
+detector 的检测策略由 safeline-mgt 推送，只存在内存里；detector 单独重启后策略就丢了。在 fail-open 加 monitor 模式下这种失效完全看不出来。
+
+日常发现靠指标告警：没有策略的 detector 对所有请求都返回未知动作，`safeline_authz_detection_results_total{result="unknown"}` 会随流量增长，例如对 `increase(...{result="unknown"}[5m]) > 0` 告警。`/canary` 用于手动确认，**不要定时调用**：每次调用都会在雷池里留下一条攻击记录（来源 IP 是 `192.0.2.1`，User-Agent 是 `safeline-envoy-authz-canary`）。
 
 ### 指标
 

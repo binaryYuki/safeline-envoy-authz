@@ -2,7 +2,7 @@
 
 ## 雷池组件
 - 版本 9.4.7（GitHub Release 最新正式版）。镜像按架构区分：`chaitin/safeline-<组件>-g`（amd64）和 `-g-arm`（arm64），`-g` 是国际版。仓库里的 `version.json` 已经很久没更新，写的是 9.2.7，不要以它为准。
-- **detector 单独运行时不识别任何攻击**。检测策略由 `safeline-mgt` 推送，只保存在 snserver 内存里；detector 单独重启后策略就丢了，要等 mgt 重启才会重新推送。**在 fail-open 加 monitor 模式下，这种失效完全看不出来**，这就是需要 `/canary` 的原因。
+- **detector 单独运行时不识别任何攻击**。检测策略由 `safeline-mgt` 推送，只保存在 snserver 内存里；detector 单独重启后策略就丢了，要等 mgt 重启才会重新推送。**在 fail-open 加 monitor 模式下，这种失效完全看不出来**。发现手段是 `unknown` 指标的告警，`/canary` 用于手动确认（见 open-questions.md Q2）。
 - **没有策略的 detector 返回的 T1K 首字节是 `,`**（9.4.7 实测，心跳和检测请求都是），既不是放行的 `.` 也不是拦截的 `?`。t1k-go 的 `Blocked()` 是 `!Passed()`，会把它当成拦截，所以本服务自己判定（见 design.md）。
 - detector 容器的 PID 1 是 `koopa`（进程管理器），它会定期向 `http://safeline-mgt/inner/detector` 拉配置，拉不到就以 exit 2 退出。CI 里单独跑 detector 时，要把 entrypoint 最后的 `exec koopa` 换成 `cd /detector && exec /detector/snserver -c /detector/detector.yml`（现成的写法见 `scripts/ci-start-detector.sh`，启动后一两秒就能响应 T1K）。
 - detector 的配置覆盖方式：入口脚本把 `/resources/detector/detector.yml` 里的每一行覆盖到默认配置上（按 key 删掉旧行再追加）。默认监听的是 unix socket，改 TCP 需要：
