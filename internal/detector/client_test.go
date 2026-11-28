@@ -14,7 +14,8 @@ import (
 	proto "github.com/chaitin/t1k-go/t1k"
 )
 
-const testEventID = "evt123abc"
+// detector 把 Extra 段里的 UUID（即 x-request-id）原样作为事件 ID 返回，通常带 '-'。
+const testEventID = "6f1c2b9a-8e4d-4f30-92ab-45cd00000001"
 
 // t1kMessage 是假服务器收到的一条完整 T1K 消息。
 type t1kMessage struct {
@@ -220,10 +221,10 @@ func TestClientDetectPassAndAttack(t *testing.T) {
 	if got := Classify(res); got != VerdictAttack {
 		t.Fatalf("verdict = %v, want attack", got)
 	}
-	if got := res.StatusCode(); got != 403 {
+	if got := StatusCode(res); got != 403 {
 		t.Errorf("status = %d, want 403", got)
 	}
-	if got := res.EventID(); got != testEventID {
+	if got := EventID(res); got != testEventID {
 		t.Errorf("event id = %q, want %q", got, testEventID)
 	}
 }
@@ -537,5 +538,46 @@ func TestNewRequestID(t *testing.T) {
 	a, b := NewRequestID(), NewRequestID()
 	if len(a) != 32 || a == b {
 		t.Errorf("NewRequestID returned %q and %q", a, b)
+	}
+}
+
+func TestEventID(t *testing.T) {
+	cases := []struct {
+		name  string
+		extra string
+		want  string
+	}{
+		{"uuid with hyphens", "<!-- event_id: 6f1c2b9a-8e4d-4f30-92ab-45cd00000001 -->", "6f1c2b9a-8e4d-4f30-92ab-45cd00000001"},
+		{"generated hex id", "<!-- event_id: e1impksyjq0gl92le6odi0fnobi270cj -->", "e1impksyjq0gl92le6odi0fnobi270cj"},
+		{"underscore", "<!-- event_id: req_123 -->", "req_123"},
+		{"no spaces", "<!--event_id:abc-->", "abc"},
+		{"surrounded by other content", "<html><!-- event_id: abc-1 --></html>\n", "abc-1"},
+		{"empty", "", ""},
+		{"no marker", "<html>blocked</html>", ""},
+		{"empty id", "<!-- event_id:  -->", ""},
+		{"disallowed characters", "<!-- event_id: a\"b -->", ""},
+		{"overlong id", "<!-- event_id: " + strings.Repeat("a", 129) + " -->", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := EventID(&detection.Result{ExtraBody: []byte(tc.extra)}); got != tc.want {
+				t.Errorf("EventID(%q) = %q, want %q", tc.extra, got, tc.want)
+			}
+		})
+	}
+	if got := EventID(nil); got != "" {
+		t.Errorf("EventID(nil) = %q, want empty", got)
+	}
+}
+
+func TestStatusCode(t *testing.T) {
+	cases := map[string]int{"403": 403, "405": 405, " 405\n": 405, "": 403, "abc": 403, "4o3": 403}
+	for body, want := range cases {
+		if got := StatusCode(&detection.Result{Body: []byte(body)}); got != want {
+			t.Errorf("StatusCode(%q) = %d, want %d", body, got, want)
+		}
+	}
+	if got := StatusCode(nil); got != 403 {
+		t.Errorf("StatusCode(nil) = %d, want 403", got)
 	}
 }

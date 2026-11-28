@@ -55,7 +55,8 @@ const (
 	failDetectTimeout = "detect_timeout"
 	failUnknownAction = "unknown_action"
 
-	fallbackBlockBody = `{"event_id":"","message":"blocked by Chaitin SafeLine Web Application Firewall","status":403,"success":false}`
+	blockMessage      = "blocked by Chaitin SafeLine Web Application Firewall"
+	fallbackBlockBody = `{"event_id":"","message":"` + blockMessage + `","status":403,"success":false}`
 )
 
 // Options 是 Server 的配置。
@@ -166,7 +167,7 @@ func (s *Server) onAttack(ctx context.Context, res *detection.Result, info Reque
 	s.log.LogAttrs(ctx, slog.LevelInfo, attackLogMessage,
 		slog.String("mode", string(s.mode)),
 		slog.String("action", action),
-		slog.String("event_id", res.EventID()),
+		slog.String("event_id", detector.EventID(res)),
 		slog.Int("status", status),
 		slog.String("method", truncate(info.Method)),
 		slog.String("host", truncate(info.Host)),
@@ -200,7 +201,7 @@ func (s *Server) warn(category, msg string, info RequestInfo, extra slog.Attr) {
 // blockStatus 返回拦截时使用的 HTTP 状态码。Envoy 会校验状态码必须是它认识的枚举值，
 // 所以 detector 给出的值不合法时退回 403。
 func blockStatus(res *detection.Result) int {
-	code := res.StatusCode()
+	code := detector.StatusCode(res)
 	if code < 200 || code > 599 {
 		return http.StatusForbidden
 	}
@@ -231,11 +232,22 @@ func allowResponse() *authv3.CheckResponse {
 	}
 }
 
+// blockBody 是拦截页的 JSON，字段与 t1k-go 的 Result.BlockMessage() 一致。
+// 自己拼而不用 BlockMessage()，因为后者里的 event_id 来自有缺陷的 EventID()。
+type blockBody struct {
+	EventID string `json:"event_id"`
+	Message string `json:"message"`
+	Status  int    `json:"status"`
+	Success bool   `json:"success"`
+}
+
 func denyResponse(status int, res *detection.Result) *authv3.CheckResponse {
-	msg := res.BlockMessage()
-	msg["status"] = status
 	body := fallbackBlockBody
-	if encoded, err := json.Marshal(msg); err == nil {
+	if encoded, err := json.Marshal(blockBody{
+		EventID: detector.EventID(res),
+		Message: blockMessage,
+		Status:  status,
+	}); err == nil {
 		body = string(encoded)
 	}
 	return &authv3.CheckResponse{

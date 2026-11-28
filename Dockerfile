@@ -26,5 +26,7 @@ FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/safeline-envoy-authz /safeline-envoy-authz
 # 9000: ext_authz gRPC（h2c）；8081: 健康检查、canary、metrics
 EXPOSE 9000 8081
-USER nonroot:nonroot
+# 用数字 UID/GID（distroless 的 nonroot 是 65532）：kubelet 校验 runAsNonRoot 时
+# 只认数字，写成用户名会导致 Pod 起不来，除非另外在 securityContext 里设置 runAsUser。
+USER 65532:65532
 ENTRYPOINT ["/safeline-envoy-authz"]

@@ -35,3 +35,7 @@
 - `go get` 解析到的最新版本是 **v1.5.0**（2024-08）。仓库主干上还有未发版的改动（健康检查等），其中 `broadcastHeartbeat` 在连接池非空时不会退出，不要升级到主干的伪版本。
 - 协议层（`t1k.DetectRequest`、`t1k.DoHeartbeat`、`detection`、`misc`）在 v1.5.0 和主干之间没有差别，本服务只用这一部分。
 - `misc.Now()` 返回的是**微秒**。
+- **不要用 `Result.EventID()` 和 `Result.BlockMessage()`**：detector 直接把 Extra 段里的 UUID 当作事件 ID 返回，本服务传的是 `x-request-id`（带 `-` 的 UUID），而 `EventID()` 的正则只允许 `[a-zA-Z0-9]`，匹配不上就返回空串，还会用标准库 log 打一行非结构化的 `t1k regexp not match event id`。v0.1.0 因此攻击日志和拦截页里的 `event_id` 全是空的。现在用 `detector.EventID()` 和 `detector.StatusCode()`。
+
+## 镜像
+- 镜像的 `USER` 必须是数字（`65532:65532`）。写成 `nonroot` 时，kubelet 无法校验 `runAsNonRoot`，Pod 起不来，除非在 securityContext 里另外设置 `runAsUser: 65532`。v0.1.0 是用户名，v0.1.1 起改成数字。

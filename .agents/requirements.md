@@ -13,7 +13,7 @@
 | F2 | 用 `CheckRequest.attributes.request.http` 拼出原始 HTTP/1.1 请求（请求行、Host、所有非伪头部的请求头、请求体），交给 detector 检测。请求体优先用 `raw_body`，没有再用 `body`。 |
 | F3 | 往 T1K 的 Extra 段填入**真实客户端 IP**：取 `x-forwarded-for` 从右往左第 `XFF_TRUSTED_HOPS+1` 个（默认 `XFF_TRUSTED_HOPS=1`，即倒数第二个）；条目数不够时用 `attributes.source.address`。同时填入 Scheme、本地地址和端口（取 `attributes.destination`）、UUID（优先用 `x-request-id`，没有就生成）、请求开始时间。 |
 | F4 | 两种模式，由环境变量 `T1K_MODE` 决定：`monitor`（默认）只记录、始终放行；`block` 在 detector 判定拦截时返回 Denied。只有 T1K 首字节为 `?` 才算拦截，未知动作按 fail-open 放行（见 design.md 的"结果判定"）。 |
-| F5 | Denied 响应：HTTP 状态码用 detector 返回的值（`Result.StatusCode()`，默认 403），`content-type: application/json`，body 是 `Result.BlockMessage()` 的 JSON（含 `event_id`），再加一个 `cache-control: no-store` 头，避免 CDN 缓存拦截页。 |
+| F5 | Denied 响应：HTTP 状态码用 detector 返回的值（`Result.StatusCode()`，默认 403），`content-type: application/json`，body 是与 `Result.BlockMessage()` 字段相同的 JSON（含 `event_id`，但由本服务自己解析，见 context.md 的 t1k-go 一节），再加一个 `cache-control: no-store` 头，避免 CDN 缓存拦截页。 |
 | F6 | **一律 fail-open**：detector 连不上、超时、协议出错、请求无法解析时，返回 OK 并记录错误。单次检测的总超时可配（`DETECT_TIMEOUT`，默认 `500ms`），包括从连接池取连接的等待时间。 |
 | F7 | 每次判定为攻击时（不论哪种模式），往 stdout 输出一行 JSON 日志，至少包含 `msg=safeline_detect`、`mode`、`action`（`block` 或 `monitor`）、`event_id`、`status`、`method`、`host`、`path`、`client_ip`、`xff`、`request_id`。正常放行的请求不打日志。 |
 | F8 | 另开一个 HTTP 端口（默认 `:8081`）：`GET /healthz` 表示进程存活，始终返回 200；`GET /readyz` 在 detector 的 TCP 可连时返回 200，否则 503；`GET /canary` 用一条固定的 SQL 注入请求实际检测一次，**识别出来返回 200，没识别出来返回 503**（说明 detector 的策略丢了），连不上返回 502。canary 的 body 写明原因。 |

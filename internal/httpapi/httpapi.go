@@ -87,7 +87,7 @@ func (h *handler) canary(w http.ResponseWriter, r *http.Request) {
 	}
 	switch detector.Classify(res) {
 	case detector.VerdictAttack:
-		writeText(w, http.StatusOK, fmt.Sprintf("ok: detector flagged the canary SQL injection (event_id=%s)", res.EventID()))
+		writeText(w, http.StatusOK, fmt.Sprintf("ok: detector flagged the canary SQL injection (event_id=%s)", detector.EventID(res)))
 	case detector.VerdictPass:
 		h.log.Warn("canary was not detected: detector passed a known SQL injection")
 		writeText(w, http.StatusServiceUnavailable, "policy missing: detector passed the canary SQL injection")

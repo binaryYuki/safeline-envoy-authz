@@ -59,6 +59,8 @@ T1K 结果的首字节：`.` 放行，`?` 拦截。**不要用 t1k-go 的 `Resul
 
 `detector.Classify()` 的规则：只有 `?` 算攻击；`.` 放行；其他一律是 unknown，按 fail-open 放行，计入 `unknown` 并打限速的 warn 日志。这和 lua-resty-t1k 的处理一致。
 
+事件 ID 和状态码也自己解析（`detector.EventID()`、`detector.StatusCode()`），拦截页 JSON 自己拼，不用 t1k-go 的 `EventID()` / `BlockMessage()`，原因见 context.md 的 t1k-go 一节。
+
 ## 超时与 fail-open
 t1k-go 自带的连接池（`t1k.Server`）不满足 fail-open：v1.5.0 在构造时就要连满所有连接（detector 不在则启动失败），`GetConn()` 会无限期阻塞，`count` 的读写有数据竞争；主干上未发版的代码里心跳还会死循环。所以只用 t1k-go 无状态的协议函数（`t1k.DetectRequest`、`t1k.DoHeartbeat`、`detection` 包），连接池自己实现（`internal/detector/pool.go`）：
 
