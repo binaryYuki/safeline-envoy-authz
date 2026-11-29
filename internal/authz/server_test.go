@@ -398,15 +398,77 @@ func TestCheckAttackDoesNotUseT1KGoLogging(t *testing.T) {
 }
 
 func TestDenyResponseBody(t *testing.T) {
-	denied := denyResponse(405, attackResult()).GetDeniedResponse()
+	denied := denyResponse(405, attackResult(), "").GetDeniedResponse()
 	want := `{"event_id":"` + testEventID + `","message":"Paws up! This request was caught by CatYuki PawPatrol.","status":405,"success":false}`
 	if denied.GetBody() != want {
 		t.Errorf("body = %s\nwant   %s", denied.GetBody(), want)
 	}
 
 	// detector 没给事件 ID 时，字段仍然存在，只是为空。
-	denied = denyResponse(403, &detection.Result{Head: '?'}).GetDeniedResponse()
+	denied = denyResponse(403, &detection.Result{Head: '?'}, "application/json").GetDeniedResponse()
 	if denied.GetBody() != fallbackBlockBody {
 		t.Errorf("body without event id = %s\nwant %s", denied.GetBody(), fallbackBlockBody)
+	}
+}
+
+func TestCheckBlockModeReturnsHTMLToBrowsers(t *testing.T) {
+	env := newTestEnv(&fakeDetector{res: attackResult()}, ModeBlock)
+	resp := env.check(t, newCheckRequest(func(a *authv3.AttributeContext) {
+		a.GetRequest().GetHttp().GetHeaders()["accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+	}))
+
+	denied := resp.GetDeniedResponse()
+	if denied == nil {
+		t.Fatal("response has no DeniedHttpResponse")
+	}
+	headers := map[string]string{}
+	for _, h := range denied.GetHeaders() {
+		headers[h.GetHeader().GetKey()] = h.GetHeader().GetValue()
+	}
+	if headers["content-type"] != "text/html; charset=utf-8" {
+		t.Errorf("content-type = %q, want text/html; charset=utf-8", headers["content-type"])
+	}
+	if headers["vary"] != "Accept" || headers["cache-control"] != "no-store" {
+		t.Errorf("unexpected headers: %v", headers)
+	}
+	body := denied.GetBody()
+	for _, want := range []string{"<!DOCTYPE html>", "403 Forbidden", "You were caught by CatYuki PawPatrol", testEventID} {
+		if !strings.Contains(body, want) {
+			t.Errorf("html body missing %q", want)
+		}
+	}
+}
+
+func TestBlockPageEscapesEventID(t *testing.T) {
+	page, err := renderBlockPage(403, `<script>alert(1)</script>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(page, "<script>alert(1)") {
+		t.Errorf("event id not escaped: %s", page)
+	}
+	// 没有事件 ID 时不显示这一项。
+	page, err = renderBlockPage(403, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(page, "Event ID") {
+		t.Errorf("empty event id still rendered: %s", page)
+	}
+}
+
+func TestWantsHTML(t *testing.T) {
+	for accept, want := range map[string]bool{
+		"":                                  false,
+		"*/*":                               false,
+		"application/json":                  false,
+		"text/html":                         true,
+		"TEXT/HTML;q=0.9":                   true,
+		"text/html,application/xhtml+xml":   true,
+		"application/json, text/html;q=0.1": true,
+	} {
+		if got := wantsHTML(accept); got != want {
+			t.Errorf("wantsHTML(%q) = %v, want %v", accept, got, want)
+		}
 	}
 }

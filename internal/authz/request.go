@@ -41,6 +41,8 @@ type RequestInfo struct {
 	ClientIP  string
 	XFF       string
 	RequestID string
+	// Accept 是客户端的 Accept 头，用来决定拦截页返回 HTML 还是 JSON。
+	Accept string
 }
 
 type headerField struct {
@@ -67,7 +69,7 @@ func BuildRequest(req *authv3.CheckRequest, opts RequestOptions) (*detector.RawR
 	host := firstNonEmpty(httpReq.GetHost(), headerValue(headers, ":authority"), headerValue(headers, "host"))
 	xff := headerValue(headers, "x-forwarded-for")
 
-	info := RequestInfo{Method: method, Host: host, Path: path, XFF: xff}
+	info := RequestInfo{Method: method, Host: host, Path: path, XFF: xff, Accept: headerValue(headers, "accept")}
 	if method == "" {
 		return nil, info, errNoMethod
 	}

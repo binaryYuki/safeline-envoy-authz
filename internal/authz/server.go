@@ -179,7 +179,7 @@ func (s *Server) onAttack(ctx context.Context, res *detection.Result, info Reque
 	if s.mode != ModeBlock {
 		return allowResponse()
 	}
-	return denyResponse(status, res)
+	return denyResponse(status, res, info.Accept)
 }
 
 // warn 输出一条限速的故障日志。
@@ -241,14 +241,21 @@ type blockBody struct {
 	Success bool   `json:"success"`
 }
 
-func denyResponse(status int, res *detection.Result) *authv3.CheckResponse {
-	body := fallbackBlockBody
+func denyResponse(status int, res *detection.Result, accept string) *authv3.CheckResponse {
+	eventID := detector.EventID(res)
+	contentType, body := "application/json", fallbackBlockBody
 	if encoded, err := json.Marshal(blockBody{
-		EventID: detector.EventID(res),
+		EventID: eventID,
 		Message: blockMessage,
 		Status:  status,
 	}); err == nil {
 		body = string(encoded)
+	}
+	// 浏览器直接访问时返回 HTML 拦截页；渲染失败就退回 JSON。
+	if wantsHTML(accept) {
+		if page, err := renderBlockPage(status, eventID); err == nil {
+			contentType, body = "text/html; charset=utf-8", page
+		}
 	}
 	return &authv3.CheckResponse{
 		Status: &rpcstatus.Status{Code: int32(codes.PermissionDenied)},
@@ -256,7 +263,9 @@ func denyResponse(status int, res *detection.Result) *authv3.CheckResponse {
 			DeniedResponse: &authv3.DeniedHttpResponse{
 				Status: &typev3.HttpStatus{Code: typev3.StatusCode(int32(status))},
 				Headers: []*corev3.HeaderValueOption{
-					overwriteHeader("content-type", "application/json"),
+					overwriteHeader("content-type", contentType),
+					// 同一个 URL 按 Accept 返回不同内容。
+					overwriteHeader("vary", "Accept"),
 					// 避免 CDN 把拦截页缓存下来。
 					overwriteHeader("cache-control", "no-store"),
 				},
