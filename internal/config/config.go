@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/binaryYuki/safeline-envoy-authz/internal/authz"
@@ -29,6 +30,8 @@ const (
 	EnvChallengeDifficulty = "CHALLENGE_DIFFICULTY"
 	EnvChallengePassTTL    = "CHALLENGE_PASS_TTL"
 	EnvChallengeStrikes    = "CHALLENGE_STRIKES"
+
+	EnvStrikeIgnorePathPrefix = "CHALLENGE_STRIKES_IGNORE_PATH_PREFIX"
 )
 
 const (
@@ -71,6 +74,8 @@ type Config struct {
 	// ChallengeStrikes：同一个 IP 10 分钟内被判定为攻击这么多次以后，接下来 10 分钟
 	// 它的所有请求都要先通过验证。0 表示不按 IP 统计。
 	ChallengeStrikes int
+	// StrikeIgnorePathPrefix：路径以它开头的攻击不计入攻击次数（网关自定义错误页的内部重定向）。
+	StrikeIgnorePathPrefix string
 }
 
 // Default 返回各配置项的默认值。
@@ -208,6 +213,15 @@ func FromEnv(getenv func(string) string) (Config, error) {
 			fail(EnvChallengePassTTL, fmt.Errorf("must be between %s and %s, got %s", minChallengePassTTL, maxChallengePassTTL, d))
 		default:
 			cfg.ChallengePassTTL = d
+		}
+	}
+
+	if v := getenv(EnvStrikeIgnorePathPrefix); v != "" {
+		// 太短的前缀（比如 "/"）会让所有攻击都不计数，等于悄悄关掉这个功能。
+		if !strings.HasPrefix(v, "/") || len(v) < 3 {
+			fail(EnvStrikeIgnorePathPrefix, fmt.Errorf("must start with \"/\" and be at least 3 characters, got %q", v))
+		} else {
+			cfg.StrikeIgnorePathPrefix = v
 		}
 	}
 

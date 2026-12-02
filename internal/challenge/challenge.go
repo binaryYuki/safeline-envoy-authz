@@ -8,8 +8,9 @@
 //     每个哈希函数用 65536 个 nonce（HashWX 对浏览器的建议值），平均要算"难度"次哈希。
 //   - 浏览器把 token "." N 写进 cookie，之后的请求带着它。服务端验证一次后缓存结果，
 //     同时按 cookie 统计请求频率，太快就作废，要求重新验证。
-//   - 另外按客户端 IP 统计被判定为攻击的次数：短时间内攻击太多的 IP 进入"可疑"状态，
-//     这段时间里它的所有请求都必须带有效的验证 cookie。
+//   - 另外按"客户端 IP + 域名"统计被判定为攻击的次数：短时间内攻击太多的 IP 在这个域名上
+//     进入"可疑"状态，这段时间里它对这个域名的所有请求都必须带有效的验证 cookie。
+//     按域名分开是因为验证 cookie 是按域名保存的：在一个站点上通过验证，帮不了另一个站点。
 package challenge
 
 import (
@@ -309,13 +310,13 @@ func (g *Gate) verify(ctx context.Context, value string, now time.Time) (*pass, 
 	return p, nil
 }
 
-// Strike 记录一次来自 clientIP 的攻击，返回这个 IP 是否（因此）处于可疑状态。
-func (g *Gate) Strike(clientIP string) bool {
+// Strike 记录一次来自 clientIP、针对 host 的攻击，返回这个 IP 在这个域名上是否（因此）处于可疑状态。
+func (g *Gate) Strike(clientIP, host string) bool {
 	if g.strikeLimit == 0 {
 		return false
 	}
 	now := g.now()
-	key := strikeKey(clientIP)
+	key := strikeKey(clientIP, host)
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -338,8 +339,8 @@ func (g *Gate) Strike(clientIP string) bool {
 	return now.Before(st.suspectUntil)
 }
 
-// Suspect 报告 clientIP 现在是否处于可疑状态。
-func (g *Gate) Suspect(clientIP string) bool {
+// Suspect 报告 clientIP 现在在 host 这个域名上是否处于可疑状态。
+func (g *Gate) Suspect(clientIP, host string) bool {
 	if g.strikeLimit == 0 {
 		return false
 	}
@@ -348,7 +349,7 @@ func (g *Gate) Suspect(clientIP string) bool {
 	if len(g.strikes) == 0 {
 		return false
 	}
-	st, ok := g.strikes[strikeKey(clientIP)]
+	st, ok := g.strikes[strikeKey(clientIP, host)]
 	return ok && g.now().Before(st.suspectUntil)
 }
 
@@ -403,10 +404,21 @@ func binding(clientIP, userAgent string) [bindingSize]byte {
 	return b
 }
 
-// strikeKey 是按 IP 统计攻击时用的键：IPv4 用完整地址（同网段的邻居不受牵连），
-// IPv6 用 /64（一个用户通常拥有整个 /64）。
-func strikeKey(clientIP string) string {
-	return ipPrefix(clientIP, 32)
+// maxHostLen 限制键里域名的长度：Host 头来自客户端。
+const maxHostLen = 255
+
+// strikeKey 是统计攻击时用的键：IP 加域名。IPv4 用完整地址（同网段的邻居不受牵连），
+// IPv6 用 /64（一个用户通常拥有整个 /64）；域名不区分大小写，不带端口。
+func strikeKey(clientIP, host string) string {
+	host = strings.ToLower(strings.TrimSpace(host))
+	// 去掉端口；"[::1]:8080" 这种带方括号的 IPv6 字面量保留方括号里的部分。
+	if i := strings.LastIndexByte(host, ':'); i >= 0 && !strings.Contains(host[i:], "]") {
+		host = host[:i]
+	}
+	if len(host) > maxHostLen {
+		host = host[:maxHostLen]
+	}
+	return ipPrefix(clientIP, 32) + " " + host
 }
 
 // ipPrefix 返回 IP 所在的网段：IPv4 取 v4Bits 位，IPv6 取 /64。不是合法 IP 时原样返回。

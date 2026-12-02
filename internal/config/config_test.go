@@ -54,6 +54,8 @@ func TestFromEnvOverrides(t *testing.T) {
 		"CHALLENGE_DIFFICULTY": "1000",
 		"CHALLENGE_PASS_TTL":   "10m",
 		"CHALLENGE_STRIKES":    "0",
+
+		"CHALLENGE_STRIKES_IGNORE_PATH_PREFIX": "/__errors/",
 	}))
 	if err != nil {
 		t.Fatalf("FromEnv: %v", err)
@@ -73,6 +75,8 @@ func TestFromEnvOverrides(t *testing.T) {
 		ChallengeDifficulty: 1000,
 		ChallengePassTTL:    10 * time.Minute,
 		ChallengeStrikes:    0,
+
+		StrikeIgnorePathPrefix: "/__errors/",
 	}
 	if cfg != want {
 		t.Errorf("config = %+v, want %+v", cfg, want)
@@ -124,6 +128,8 @@ func TestFromEnvMoreInvalidValues(t *testing.T) {
 		{"CHALLENGE_PASS_TTL", "48h"},
 		{"CHALLENGE_STRIKES", "-1"},
 		{"CHALLENGE_STRIKES", "100000"},
+		{"CHALLENGE_STRIKES_IGNORE_PATH_PREFIX", "/"},
+		{"CHALLENGE_STRIKES_IGNORE_PATH_PREFIX", "errors/"},
 	}
 	for _, tc := range cases {
 		if _, err := FromEnv(envFrom(map[string]string{tc.name: tc.value})); err == nil {

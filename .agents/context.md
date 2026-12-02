@@ -39,3 +39,8 @@
 
 ## 镜像
 - 镜像的 `USER` 必须是数字（`65532:65532`）。写成 `nonroot` 时，kubelet 无法校验 `runAsNonRoot`，Pod 起不来，除非在 securityContext 里另外设置 `runAsUser: 65532`。v0.1.0 是用户名，v0.1.1 起改成数字。
+
+## 线上观察（2026-12-02，v0.2.0）
+- 网关配了自定义错误页：ext_authz 返回 403 后，Envoy 把请求内部重定向到 `/__errors/403?<原来的 query>`，`x-request-id` 不变，这个请求会**再过一遍 ext_authz**。用户最终看到的是第二遍返回的页面。后果：每次攻击被检测两次、在雷池里留两条记录。攻击次数的重复计数用 `CHALLENGE_STRIKES_IGNORE_PATH_PREFIX=/__errors/` 排除。
+- 同一个浏览器会在 IPv4 和 IPv6 之间切换（CDN 双栈），两个地址在按 IP 的统计里是两个客户端。
+- 同一个 IP 会同时访问多个域名（页面在一个域名，API 和 WebSocket 在另一个）。验证 cookie 按域名保存，所以可疑状态必须按域名分开，否则 API 域名上的请求没有任何办法通过。

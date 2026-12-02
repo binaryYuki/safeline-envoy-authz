@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/chaitin/t1k-go/detection"
@@ -81,6 +82,10 @@ type Options struct {
 	Metrics *metrics.Metrics
 	// WarnInterval 是同类故障日志的最小间隔，0 表示用 DefaultWarnInterval。
 	WarnInterval time.Duration
+	// StrikeIgnorePathPrefix 不为空时，路径以它开头的攻击不计入按 IP 的攻击次数。
+	// 用于网关的自定义错误页：被拦截的请求会被内部重定向到错误页路径，带着原来的参数
+	// 再过一遍 ext_authz，不排除的话每次攻击会被记两次。
+	StrikeIgnorePathPrefix string
 	// Challenge 不为空且是 block 模式时启用 HashWX 验证：
 	// detector 返回未知动作时，浏览器要先通过验证；攻击太多的 IP 的所有请求都要先通过验证。
 	Challenge *challenge.Gate
@@ -98,6 +103,8 @@ type Server struct {
 	limiter *logLimiter
 	// gate 只在 block 模式下设置，monitor 模式承诺不影响任何请求。
 	gate *challenge.Gate
+	// strikeIgnore 见 Options.StrikeIgnorePathPrefix。
+	strikeIgnore string
 }
 
 // NewServer 创建 ext_authz 服务。
@@ -130,6 +137,8 @@ func NewServer(det detector.Detector, opts Options) *Server {
 		log:     logger,
 		metrics: m,
 		limiter: newLogLimiter(interval),
+
+		strikeIgnore: opts.StrikeIgnorePathPrefix,
 	}
 }
 
@@ -153,7 +162,7 @@ func (s *Server) Check(ctx context.Context, req *authv3.CheckRequest) (resp *aut
 
 	// 攻击太多的 IP：没有通过验证的请求直接拒绝，不再送检。
 	passed := false
-	if s.gate != nil && s.gate.Suspect(info.ClientIP) {
+	if s.gate != nil && s.gate.Suspect(info.ClientIP, info.Host) {
 		if resp := s.requirePass(ctx, info, reasonStrikes, false); resp != nil {
 			s.warn(noteSuspect, "request from a suspect IP has no valid challenge pass, denying", info,
 				slog.String("client_ip", info.ClientIP))
@@ -262,11 +271,17 @@ func (s *Server) onAttack(ctx context.Context, res *detection.Result, info Reque
 	if s.mode != ModeBlock {
 		return allowResponse()
 	}
-	// 记一次攻击。同一个 IP 攻击太多次以后，它的所有请求都要先通过验证（见 Check）。
-	if s.gate != nil {
-		s.gate.Strike(info.ClientIP)
+	// 记一次攻击。同一个 IP 对同一个域名攻击太多次以后，它对这个域名的所有请求
+	// 都要先通过验证（见 Check）。
+	if s.gate != nil && !s.ignoresStrike(info.Path) {
+		s.gate.Strike(info.ClientIP, info.Host)
 	}
 	return denyResponse(status, res, info.Accept)
+}
+
+// ignoresStrike 报告这个路径上的攻击是否不计入攻击次数。
+func (s *Server) ignoresStrike(path string) bool {
+	return s.strikeIgnore != "" && strings.HasPrefix(path, s.strikeIgnore)
 }
 
 // warn 输出一条限速的故障日志。

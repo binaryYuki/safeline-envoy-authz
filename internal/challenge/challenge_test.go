@@ -407,43 +407,75 @@ func TestGateBindsToNetworkPrefix(t *testing.T) {
 	}
 }
 
+const testHost = "example.test"
+
 func TestGateStrikes(t *testing.T) {
 	c := &clock{t: time.Unix(1_800_000_000, 0)}
 	g, err := New(Options{Secret: testSecret, Strikes: 3, Hash: failingHash{}, Now: c.now})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g.Suspect(testIP) {
+	if g.Suspect(testIP, testHost) {
 		t.Fatal("a fresh IP must not be suspect")
 	}
-	if g.Strike(testIP) || g.Strike(testIP) {
+	if g.Strike(testIP, testHost) || g.Strike(testIP, testHost) {
 		t.Fatal("two strikes must not be enough")
 	}
-	if !g.Strike(testIP) || !g.Suspect(testIP) {
+	if !g.Strike(testIP, testHost) || !g.Suspect(testIP, testHost) {
 		t.Fatal("the third strike must make the IP suspect")
 	}
+	// 只在被攻击的域名上可疑：验证 cookie 按域名保存，别的站点上没法通过验证。
+	if g.Suspect(testIP, "api.example.test") {
+		t.Error("the IP must not be suspect on another host")
+	}
+	// 域名不区分大小写，不带端口。
+	if !g.Suspect(testIP, "Example.Test:8443") {
+		t.Error("host matching must ignore case and port")
+	}
 	// IPv4 按完整地址统计，邻居不受牵连；IPv6 按 /64。
-	if g.Suspect("203.0.113.8") {
+	if g.Suspect("203.0.113.8", testHost) {
 		t.Error("a neighbour in the same /24 must not be suspect")
 	}
 	for i := 0; i < 3; i++ {
-		g.Strike("2001:db8:1:2::1")
+		g.Strike("2001:db8:1:2::1", testHost)
 	}
-	if !g.Suspect("2001:db8:1:2:ffff::9") || g.Suspect("2001:db8:1:3::1") {
+	if !g.Suspect("2001:db8:1:2:ffff::9", testHost) || g.Suspect("2001:db8:1:3::1", testHost) {
 		t.Error("IPv6 strikes must cover exactly the /64")
 	}
 
 	c.t = c.t.Add(StrikePenalty + time.Second)
-	if g.Suspect(testIP) {
+	if g.Suspect(testIP, testHost) {
 		t.Error("the penalty must expire")
 	}
 
 	// 分散在不同窗口里的攻击不累计。
-	g.Strike("198.51.100.1")
-	g.Strike("198.51.100.1")
+	g.Strike("198.51.100.1", testHost)
+	g.Strike("198.51.100.1", testHost)
 	c.t = c.t.Add(StrikeWindow)
-	if g.Strike("198.51.100.1") {
+	if g.Strike("198.51.100.1", testHost) {
 		t.Error("strikes from an old window must not count")
+	}
+
+	// 分散在不同域名上的攻击也不累计。
+	for _, host := range []string{"a.example.test", "b.example.test", "c.example.test"} {
+		if g.Strike("198.51.100.2", host) {
+			t.Error("strikes on different hosts must not add up")
+		}
+	}
+}
+
+func TestStrikeKey(t *testing.T) {
+	for _, tc := range []struct{ ip, host, want string }{
+		{"203.0.113.7", "example.test", "203.0.113.7/32 example.test"},
+		{"203.0.113.7", "EXAMPLE.test:443", "203.0.113.7/32 example.test"},
+		{"2001:db8:1:2:3::4", "example.test", "2001:db8:1:2::/64 example.test"},
+		{"203.0.113.7", "[2001:db8::1]:8080", "203.0.113.7/32 [2001:db8::1]"},
+		{"203.0.113.7", "[2001:db8::1]", "203.0.113.7/32 [2001:db8::1]"},
+		{"not-an-ip", "", "not-an-ip "},
+	} {
+		if got := strikeKey(tc.ip, tc.host); got != tc.want {
+			t.Errorf("strikeKey(%q, %q) = %q, want %q", tc.ip, tc.host, got, tc.want)
+		}
 	}
 }
 
@@ -451,11 +483,11 @@ func TestGateStrikesDisabled(t *testing.T) {
 	c := &clock{t: time.Unix(1_800_000_000, 0)}
 	g := newTestGate(t, failingHash{}, c)
 	for i := 0; i < 100; i++ {
-		if g.Strike(testIP) {
+		if g.Strike(testIP, testHost) {
 			t.Fatal("strikes are disabled")
 		}
 	}
-	if g.Suspect(testIP) {
+	if g.Suspect(testIP, testHost) {
 		t.Error("strikes are disabled")
 	}
 }

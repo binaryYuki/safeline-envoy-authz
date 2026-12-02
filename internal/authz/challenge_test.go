@@ -237,6 +237,39 @@ func TestRepeatedAttacksGateTheWholeIP(t *testing.T) {
 	assertAllowed(t, env.check(t, newCheckRequest(func(a *authv3.AttributeContext) {
 		a.Request.Http.Headers["x-forwarded-for"] = "198.51.100.77, 198.51.100.1"
 	})))
+
+	// 同一个 IP 访问别的域名也不受影响：验证 cookie 按域名保存，那边没法通过验证。
+	assertAllowed(t, env.check(t, newCheckRequest(func(a *authv3.AttributeContext) {
+		a.Request.Http.Host = "api.example.test"
+	})))
+}
+
+// 网关的自定义错误页会把被拦截的请求内部重定向到错误页路径再过一遍 ext_authz，
+// 这一遍照常检测和拦截，但不能再记一次攻击。
+func TestStrikeIgnorePathPrefix(t *testing.T) {
+	det := &fakeDetector{res: attackResult()}
+	env := newChallengeEnv(det, ModeBlock, newGate(t, zeroHash{}))
+	env.server.strikeIgnore = "/__errors/"
+	errorPage := func(a *authv3.AttributeContext) { a.Request.Http.Path = "/__errors/403?q=1" }
+
+	for i := 0; i < challenge.DefaultStrikes-1; i++ {
+		env.check(t, newCheckRequest(nil))
+	}
+	for i := 0; i < 20; i++ {
+		if env.check(t, newCheckRequest(errorPage)).GetDeniedResponse() == nil {
+			t.Fatal("an attack on the error page path must still be blocked")
+		}
+	}
+	det.res = &detection.Result{Head: '.'}
+	assertAllowed(t, env.check(t, newCheckRequest(nil)))
+
+	// 再来一次真正的攻击才凑满。
+	det.res = attackResult()
+	env.check(t, newCheckRequest(nil))
+	det.res = &detection.Result{Head: '.'}
+	if env.check(t, newCheckRequest(nil)).GetDeniedResponse() == nil {
+		t.Error("the IP must be suspect after the last real attack")
+	}
 }
 
 // 可疑 IP 又遇上未知动作时，验证 cookie 只计一次请求。

@@ -77,6 +77,8 @@ func run() error {
 		Logger:       logger,
 		Metrics:      m,
 		Challenge:    gate,
+
+		StrikeIgnorePathPrefix: cfg.StrikeIgnorePathPrefix,
 	}))
 	healthpb.RegisterHealthServer(grpcServer, health.NewServer())
 
@@ -129,6 +131,7 @@ func run() error {
 		"challenge_difficulty", cfg.ChallengeDifficulty,
 		"challenge_pass_ttl", cfg.ChallengePassTTL.String(),
 		"challenge_strikes", cfg.ChallengeStrikes,
+		"challenge_strikes_ignore_path_prefix", cfg.StrikeIgnorePathPrefix,
 	)
 
 	var runErr error
