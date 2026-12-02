@@ -1,5 +1,5 @@
 // HashWX 求解 Worker。由 challengepage.go 内嵌，作为 JSON 字符串交给页面，
-// 页面再用 Blob 启动它；不要直接写进 HTML 模板（html/template 会把文本里的 '<' 转义成 &lt;）。
+// 页面再用 Blob 启动它；不要直接写进 HTML 模板（html/template 会把文本里的小于号转义成 HTML 实体）。
 "use strict";
 var K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
