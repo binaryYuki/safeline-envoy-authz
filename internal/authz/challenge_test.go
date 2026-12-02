@@ -3,9 +3,13 @@ package authz
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -204,5 +208,65 @@ func TestChallengePageEscapesRequestData(t *testing.T) {
 	body := assertChallengePage(t, env.check(t, req), http.StatusForbidden)
 	if strings.Contains(body, "</script><b>") {
 		t.Error("request method was not escaped in the challenge page")
+	}
+}
+
+// renderedScripts 从验证页里取出求解 Worker 的源码（经过 JSON）和页面上的内联脚本。
+func renderedScripts(t *testing.T, body string) (worker string, inline []string) {
+	t.Helper()
+	const prefix = "var PAWPATROL = "
+	i := strings.Index(body, prefix)
+	if i < 0 {
+		t.Fatal("challenge page has no PAWPATROL data")
+	}
+	rest := body[i+len(prefix):]
+	end := strings.Index(rest, ";</script>")
+	if end < 0 {
+		t.Fatal("PAWPATROL data is not terminated")
+	}
+	var data challengeScript
+	if err := json.Unmarshal([]byte(rest[:end]), &data); err != nil {
+		t.Fatalf("PAWPATROL is not valid JSON: %v", err)
+	}
+	for _, part := range strings.Split(body, "<script>")[1:] {
+		script, _, ok := strings.Cut(part, "</script>")
+		if !ok {
+			t.Fatal("unterminated <script>")
+		}
+		inline = append(inline, script)
+	}
+	return data.Worker, inline
+}
+
+// html/template 会把模板文本里的 '<' 转义成 &lt;，脚本里一旦出现 HTML 实体就无法执行。
+// 这是 v0.2.0 的线上故障："Uncaught SyntaxError: Unexpected token '&'"。
+func TestChallengePageScriptsAreNotHTMLEscaped(t *testing.T) {
+	env := newChallengeEnv(&fakeDetector{res: &detection.Result{Head: ','}}, ModeBlock, newGate(t, zeroHash{}))
+	body := assertChallengePage(t, env.check(t, browserRequest("")), http.StatusForbidden)
+	worker, inline := renderedScripts(t, body)
+
+	if worker != challengeWorkerSource {
+		t.Error("the worker source must reach the page unchanged")
+	}
+	if !strings.Contains(worker, "i < 16") {
+		t.Error("worker source does not look like the solver")
+	}
+	scripts := append([]string{worker}, inline...)
+	for i, script := range scripts {
+		for _, entity := range []string{"&lt;", "&gt;", "&amp;", "&#"} {
+			if strings.Contains(script, entity) {
+				t.Errorf("script %d contains the HTML entity %q", i, entity)
+			}
+		}
+	}
+
+	// CI 会对这里写出的文件跑 node --check。
+	if dir := os.Getenv("CHALLENGE_JS_DIR"); dir != "" {
+		for i, script := range scripts {
+			name := filepath.Join(dir, fmt.Sprintf("script-%d.js", i))
+			if err := os.WriteFile(name, []byte(script), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }

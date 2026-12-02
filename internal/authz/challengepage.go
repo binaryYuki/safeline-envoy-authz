@@ -16,10 +16,16 @@ var challengePageSource string
 // challengePage 是 HashWX 验证页。求解用的 wasm 直接内嵌在页面里，不需要额外的路由。
 var challengePage = template.Must(template.New("challenge").Parse(challengePageSource))
 
+//go:embed challengeworker.js
+var challengeWorkerSource string
+
 var hashwxBase64 = base64.StdEncoding.EncodeToString(challenge.Wasm())
 
 // challengeScript 以 JSON 形式交给页面脚本，由 html/template 负责转义。
 type challengeScript struct {
+	// Worker 是求解 Worker 的源码。它必须走 JSON 交给页面：直接写进模板的话，
+	// html/template 会把文本里的 '<' 转义成 &lt;，Worker 就无法解析了。
+	Worker     string `json:"worker"`
 	Wasm       string `json:"wasm"`
 	Token      string `json:"token"`
 	C          string `json:"c"`
@@ -55,6 +61,7 @@ func (s *Server) renderChallenge(info RequestInfo, blocked *blockedInfo) (string
 	}
 	data := challengePageData{
 		Script: challengeScript{
+			Worker:     challengeWorkerSource,
 			Wasm:       hashwxBase64,
 			Token:      ch.Token,
 			C:          ch.C,

@@ -74,6 +74,16 @@ jobs:
       - name: go test
         run: go test -race -count=1 ./...
 
+      # 验证页的脚本是经过 html/template 渲染后下发的，这里检查渲染结果本身：
+      # 语法正确，并且求解 Worker 能用内嵌的 hashwx.wasm 实际解出一题。
+      - name: challenge page JS
+        run: |
+          dir="$(mktemp -d)"
+          CHALLENGE_JS_DIR="$dir" go test -count=1 -run '^TestChallengePageScriptsAreNotHTMLEscaped$' ./internal/authz/
+          ls "$dir"/script-*.js
+          for f in "$dir"/script-*.js; do node --check "$f"; done
+          node scripts/check-challenge-js.js "$dir/script-0.js" internal/challenge/hashwx.wasm
+
   integration:
     name: integration (real detector)
     needs: test
