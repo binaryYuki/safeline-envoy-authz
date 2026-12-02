@@ -128,6 +128,7 @@ func run() error {
 		"challenge", gate != nil,
 		"challenge_difficulty", cfg.ChallengeDifficulty,
 		"challenge_pass_ttl", cfg.ChallengePassTTL.String(),
+		"challenge_strikes", cfg.ChallengeStrikes,
 	)
 
 	var runErr error
@@ -145,7 +146,8 @@ func run() error {
 }
 
 // newChallengeGate 在配置了 CHALLENGE_SECRET 时创建 HashWX 验证。
-// HashWX 初始化失败时不启用验证而不是退出：验证出问题不能影响业务（fail-open）。
+// HashWX 的 wasm 实例在第一次需要验证时才创建，平时不占内存。
+// 创建失败时不启用验证而不是退出：验证出问题不能影响业务（fail-open）。
 func newChallengeGate(cfg config.Config, logger *slog.Logger) (*challenge.Gate, func()) {
 	noop := func() {}
 	if cfg.ChallengeSecret == "" {
@@ -155,25 +157,19 @@ func newChallengeGate(cfg config.Config, logger *slog.Logger) (*challenge.Gate, 
 		logger.Warn("CHALLENGE_SECRET is set but T1K_MODE is not block; the challenge is disabled")
 		return nil, noop
 	}
-	ctx := context.Background()
-	hasher, err := challenge.NewHasher(ctx)
-	if err != nil {
-		logger.Error("cannot start HashWX, the challenge is disabled", "error", err.Error())
-		return nil, noop
-	}
-	closeHasher := func() { _ = hasher.Close(ctx) }
+	hasher := &challenge.LazyHasher{}
 	gate, err := challenge.New(challenge.Options{
 		Secret:     []byte(cfg.ChallengeSecret),
 		Difficulty: cfg.ChallengeDifficulty,
 		PassTTL:    cfg.ChallengePassTTL,
+		Strikes:    cfg.ChallengeStrikes,
 		Hash:       hasher,
 	})
 	if err != nil {
-		closeHasher()
 		logger.Error("cannot create the challenge, it is disabled", "error", err.Error())
 		return nil, noop
 	}
-	return gate, closeHasher
+	return gate, func() { _ = hasher.Close(context.Background()) }
 }
 
 // shutdown 先优雅停止 gRPC（最多等 gracefulTimeout，超时后强制停止），再关闭 HTTP 端口。

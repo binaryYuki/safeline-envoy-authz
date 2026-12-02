@@ -31,6 +31,7 @@ func TestFromEnvDefaults(t *testing.T) {
 
 		ChallengeDifficulty: 3_000_000,
 		ChallengePassTTL:    5 * time.Minute,
+		ChallengeStrikes:    5,
 	}
 	if cfg != want {
 		t.Errorf("defaults = %+v, want %+v", cfg, want)
@@ -52,6 +53,7 @@ func TestFromEnvOverrides(t *testing.T) {
 		"CHALLENGE_SECRET":     "0123456789abcdef0123456789abcdef",
 		"CHALLENGE_DIFFICULTY": "1000",
 		"CHALLENGE_PASS_TTL":   "10m",
+		"CHALLENGE_STRIKES":    "0",
 	}))
 	if err != nil {
 		t.Fatalf("FromEnv: %v", err)
@@ -70,6 +72,7 @@ func TestFromEnvOverrides(t *testing.T) {
 		ChallengeSecret:     "0123456789abcdef0123456789abcdef",
 		ChallengeDifficulty: 1000,
 		ChallengePassTTL:    10 * time.Minute,
+		ChallengeStrikes:    0,
 	}
 	if cfg != want {
 		t.Errorf("config = %+v, want %+v", cfg, want)
@@ -91,6 +94,7 @@ func TestFromEnvRejectsInvalidValues(t *testing.T) {
 		"CHALLENGE_SECRET":     "too-short",
 		"CHALLENGE_DIFFICULTY": "hard",
 		"CHALLENGE_PASS_TTL":   "forever",
+		"CHALLENGE_STRIKES":    "many",
 	}
 	for name, value := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -118,6 +122,8 @@ func TestFromEnvMoreInvalidValues(t *testing.T) {
 		{"CHALLENGE_DIFFICULTY", "2000000000000"},
 		{"CHALLENGE_PASS_TTL", "30s"},
 		{"CHALLENGE_PASS_TTL", "48h"},
+		{"CHALLENGE_STRIKES", "-1"},
+		{"CHALLENGE_STRIKES", "100000"},
 	}
 	for _, tc := range cases {
 		if _, err := FromEnv(envFrom(map[string]string{tc.name: tc.value})); err == nil {

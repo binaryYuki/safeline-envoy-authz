@@ -56,6 +56,15 @@ const (
 	failDetectTimeout = "detect_timeout"
 	failUnknownAction = "unknown_action"
 	failChallenge     = "challenge"
+	// noteSuspect 不是故障，但同样要限速：可疑 IP 的每个请求都会走到这里。
+	noteSuspect = "suspect_ip"
+
+	// challengeRequiredMessage 是可疑 IP 的非浏览器请求得到的提示。
+	challengeRequiredMessage = "Paws up! Too many blocked requests from your network. Open this site in a browser to verify."
+
+	// 验证页上显示的原因，对应页面脚本里的文案。
+	reasonRate    = "rate"
+	reasonStrikes = "strikes"
 
 	blockMessage      = "Paws up! This request was caught by CatYuki PawPatrol."
 	fallbackBlockBody = `{"event_id":"","message":"` + blockMessage + `","status":403,"success":false}`
@@ -73,7 +82,7 @@ type Options struct {
 	// WarnInterval 是同类故障日志的最小间隔，0 表示用 DefaultWarnInterval。
 	WarnInterval time.Duration
 	// Challenge 不为空且是 block 模式时启用 HashWX 验证：
-	// detector 返回未知动作时，浏览器要先通过验证；判定为攻击时，浏览器先做验证再看到拦截页。
+	// detector 返回未知动作时，浏览器要先通过验证；攻击太多的 IP 的所有请求都要先通过验证。
 	Challenge *challenge.Gate
 }
 
@@ -142,6 +151,17 @@ func (s *Server) Check(ctx context.Context, req *authv3.CheckRequest) (resp *aut
 		return allowResponse(), nil
 	}
 
+	// 攻击太多的 IP：没有通过验证的请求直接拒绝，不再送检。
+	passed := false
+	if s.gate != nil && s.gate.Suspect(info.ClientIP) {
+		if resp := s.requirePass(ctx, info, reasonStrikes, false); resp != nil {
+			s.warn(noteSuspect, "request from a suspect IP has no valid challenge pass, denying", info,
+				slog.String("client_ip", info.ClientIP))
+			return resp, nil
+		}
+		passed = true
+	}
+
 	res, err := s.det.Detect(ctx, detReq)
 	elapsed := time.Since(start)
 	if err != nil {
@@ -163,14 +183,47 @@ func (s *Server) Check(ctx context.Context, req *authv3.CheckRequest) (resp *aut
 		return s.onAttack(ctx, res, info), nil
 	default:
 		s.metrics.Observe(metrics.ResultUnknown, elapsed)
-		return s.onUnknown(ctx, res, info), nil
+		return s.onUnknown(ctx, res, info, passed), nil
 	}
+}
+
+// requirePass 检查请求有没有有效的验证 cookie。有就返回 nil；没有就返回要回给客户端的响应：
+// 浏览器拿到验证页，其他客户端在 allowOthers 为 true 时放行（返回 nil），否则拿到 JSON 的 403。
+// 验证本身出问题（HashWX 出错、页面渲染失败）时返回 nil，即 fail-open。
+func (s *Server) requirePass(ctx context.Context, info RequestInfo, reason string, allowOthers bool) *authv3.CheckResponse {
+	result, err := s.gate.Check(ctx, info.Cookie, info.ClientIP, info.UserAgent)
+	if err != nil {
+		s.warn(failChallenge, "challenge verification failed, failing open", info, slog.String("error", err.Error()))
+	}
+	if result == challenge.ResultPass {
+		return nil
+	}
+	if !wantsHTML(info.Accept) {
+		if allowOthers {
+			return nil
+		}
+		body := fallbackBlockBody
+		if encoded, err := json.Marshal(blockBody{Message: challengeRequiredMessage, Status: http.StatusForbidden}); err == nil {
+			body = string(encoded)
+		}
+		return deniedResponse(http.StatusForbidden, "application/json", body)
+	}
+	if result == challenge.ResultRateLimited {
+		reason = reasonRate
+	}
+	page, err := s.renderChallenge(info, reason)
+	if err != nil {
+		s.warn(failChallenge, "cannot render challenge page, failing open", info, slog.String("error", err.Error()))
+		return nil
+	}
+	return deniedResponse(http.StatusForbidden, "text/html; charset=utf-8", page)
 }
 
 // onUnknown 处理 detector 返回的未知动作（通常是没有加载策略）。
 // 没有启用验证时放行；启用时，浏览器必须带着有效的验证 cookie，否则返回验证页。
 // 非浏览器请求（API、curl）没法做验证，一律放行，保持 fail-open。
-func (s *Server) onUnknown(ctx context.Context, res *detection.Result, info RequestInfo) *authv3.CheckResponse {
+// passed 表示这个请求已经检查过验证 cookie（可疑 IP），不用再查一遍。
+func (s *Server) onUnknown(ctx context.Context, res *detection.Result, info RequestInfo, passed bool) *authv3.CheckResponse {
 	if s.gate == nil {
 		s.warn(failUnknownAction, "detector returned an unknown action (policy probably not loaded), failing open",
 			info, slog.String("action", actionString(res)))
@@ -178,20 +231,13 @@ func (s *Server) onUnknown(ctx context.Context, res *detection.Result, info Requ
 	}
 	s.warn(failUnknownAction, "detector returned an unknown action (policy probably not loaded), browsers must pass the challenge",
 		info, slog.String("action", actionString(res)))
-
-	result, err := s.gate.Check(ctx, info.Cookie, info.ClientIP, info.UserAgent)
-	if err != nil {
-		s.warn(failChallenge, "challenge verification failed, failing open", info, slog.String("error", err.Error()))
-	}
-	if result == challenge.ResultPass || !wantsHTML(info.Accept) {
+	if passed {
 		return allowResponse()
 	}
-	page, err := s.renderChallenge(info, nil)
-	if err != nil {
-		s.warn(failChallenge, "cannot render challenge page, failing open", info, slog.String("error", err.Error()))
-		return allowResponse()
+	if resp := s.requirePass(ctx, info, "", true); resp != nil {
+		return resp
 	}
-	return deniedResponse(http.StatusForbidden, "text/html; charset=utf-8", page)
+	return allowResponse()
 }
 
 // onAttack 记录攻击日志，并按模式决定放行还是拦截。
@@ -216,14 +262,9 @@ func (s *Server) onAttack(ctx context.Context, res *detection.Result, info Reque
 	if s.mode != ModeBlock {
 		return allowResponse()
 	}
-	// 启用验证时，浏览器先做一次工作量证明，算完以后仍然看到拦截页：
-	// 拦截结果不变，只是让攻击者多付出计算成本。
-	if s.gate != nil && wantsHTML(info.Accept) {
-		page, err := s.renderChallenge(info, &blockedInfo{Status: status, EventID: detector.EventID(res)})
-		if err == nil {
-			return deniedResponse(status, "text/html; charset=utf-8", page)
-		}
-		s.warn(failChallenge, "cannot render challenge page, serving the block page", info, slog.String("error", err.Error()))
+	// 记一次攻击。同一个 IP 攻击太多次以后，它的所有请求都要先通过验证（见 Check）。
+	if s.gate != nil {
+		s.gate.Strike(info.ClientIP)
 	}
 	return denyResponse(status, res, info.Accept)
 }

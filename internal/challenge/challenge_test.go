@@ -352,3 +352,130 @@ func TestTarget(t *testing.T) {
 		t.Errorf("target = %d", got)
 	}
 }
+
+// 答错的 cookie 不能占缓存：否则换着 nonce 发请求就能把缓存撑满，让频率统计失效。
+func TestGateCachesOnlySolvedCookies(t *testing.T) {
+	h := testHasher(t)
+	c := &clock{t: time.Unix(1_800_000_000, 0)}
+	g := newTestGate(t, h, c)
+	ch := mustIssue(t, g)
+	for _, v := range []string{"garbage", ch.Token + ".abc", wrongNonce(t, h, ch)} {
+		if res, _ := g.Check(context.Background(), cookie(v), testIP, testUA); res != ResultNone {
+			t.Fatalf("%q: got %v, want none", v, res)
+		}
+	}
+	if n := len(g.passes); n != 0 {
+		t.Fatalf("invalid cookies were cached: %d entries", n)
+	}
+	if res, _ := g.Check(context.Background(), cookie(solve(t, h, ch)), testIP, testUA); res != ResultPass {
+		t.Fatalf("solved cookie: got %v, want pass", res)
+	}
+	if n := len(g.passes); n != 1 {
+		t.Errorf("solved cookie was not cached: %d entries", n)
+	}
+}
+
+// cookie 绑定的是网段：同一个 /24（或 IPv6 /64）里换地址不用重新验证。
+func TestGateBindsToNetworkPrefix(t *testing.T) {
+	h := testHasher(t)
+	c := &clock{t: time.Unix(1_800_000_000, 0)}
+	g := newTestGate(t, h, c)
+	value := solve(t, h, mustIssue(t, g))
+	for ip, want := range map[string]Result{
+		"203.0.113.7":   ResultPass,
+		"203.0.113.250": ResultPass,
+		"203.0.114.7":   ResultNone,
+		"2001:db8::1":   ResultNone,
+	} {
+		if res, _ := g.Check(context.Background(), cookie(value), ip, testUA); res != want {
+			t.Errorf("%s: got %v, want %v", ip, res, want)
+		}
+	}
+
+	ch, err := g.Issue("2001:db8:1:2:aaaa::1", testUA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v6 := solve(t, h, ch)
+	for ip, want := range map[string]Result{
+		"2001:db8:1:2:bbbb::9": ResultPass,
+		"2001:db8:1:3::1":      ResultNone,
+	} {
+		if res, _ := g.Check(context.Background(), cookie(v6), ip, testUA); res != want {
+			t.Errorf("%s: got %v, want %v", ip, res, want)
+		}
+	}
+}
+
+func TestGateStrikes(t *testing.T) {
+	c := &clock{t: time.Unix(1_800_000_000, 0)}
+	g, err := New(Options{Secret: testSecret, Strikes: 3, Hash: failingHash{}, Now: c.now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Suspect(testIP) {
+		t.Fatal("a fresh IP must not be suspect")
+	}
+	if g.Strike(testIP) || g.Strike(testIP) {
+		t.Fatal("two strikes must not be enough")
+	}
+	if !g.Strike(testIP) || !g.Suspect(testIP) {
+		t.Fatal("the third strike must make the IP suspect")
+	}
+	// IPv4 按完整地址统计，邻居不受牵连；IPv6 按 /64。
+	if g.Suspect("203.0.113.8") {
+		t.Error("a neighbour in the same /24 must not be suspect")
+	}
+	for i := 0; i < 3; i++ {
+		g.Strike("2001:db8:1:2::1")
+	}
+	if !g.Suspect("2001:db8:1:2:ffff::9") || g.Suspect("2001:db8:1:3::1") {
+		t.Error("IPv6 strikes must cover exactly the /64")
+	}
+
+	c.t = c.t.Add(StrikePenalty + time.Second)
+	if g.Suspect(testIP) {
+		t.Error("the penalty must expire")
+	}
+
+	// 分散在不同窗口里的攻击不累计。
+	g.Strike("198.51.100.1")
+	g.Strike("198.51.100.1")
+	c.t = c.t.Add(StrikeWindow)
+	if g.Strike("198.51.100.1") {
+		t.Error("strikes from an old window must not count")
+	}
+}
+
+func TestGateStrikesDisabled(t *testing.T) {
+	c := &clock{t: time.Unix(1_800_000_000, 0)}
+	g := newTestGate(t, failingHash{}, c)
+	for i := 0; i < 100; i++ {
+		if g.Strike(testIP) {
+			t.Fatal("strikes are disabled")
+		}
+	}
+	if g.Suspect(testIP) {
+		t.Error("strikes are disabled")
+	}
+}
+
+func TestLazyHasher(t *testing.T) {
+	var l LazyHasher
+	got, err := l.Hash(context.Background(), paddedSeed("This is a test seed for hashwx"), 0)
+	if err != nil || got != 0x973684176f8ee362 {
+		t.Fatalf("Hash = %#x, %v", got, err)
+	}
+	if err := l.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// 没用过就关闭：不创建实例，之后的调用返回错误（调用方会 fail-open）。
+	var unused LazyHasher
+	if err := unused.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := unused.Hash(context.Background(), paddedSeed("x"), 0); err == nil {
+		t.Error("Hash after Close must fail")
+	}
+}

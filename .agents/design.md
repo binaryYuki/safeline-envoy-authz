@@ -39,6 +39,7 @@ Dockerfile
 | `CHALLENGE_SECRET` | 空 | HashWX 浏览器验证的 HMAC 密钥（≥32 字节，所有副本相同）；为空不启用，monitor 模式下也不启用 |
 | `CHALLENGE_DIFFICULTY` | `3000000` | 解一次验证平均需要的哈希次数 |
 | `CHALLENGE_PASS_TTL` | `5m` | 通过验证后免验证的时长 |
+| `CHALLENGE_STRIKES` | `5` | 同一个 IP 10 分钟内攻击这么多次后，接下来 10 分钟所有请求都要先通过验证；`0` 关闭 |
 
 ## detection.Request 的实现
 t1k-go 的接口：

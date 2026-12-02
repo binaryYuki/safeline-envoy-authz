@@ -106,6 +106,35 @@ func (h *Hasher) Close(ctx context.Context) error {
 	return h.rt.Close(ctx)
 }
 
+// LazyHasher 在第一次用到时才创建 Hasher。需要验证的情况很少见（detector 没有策略时），
+// 平时不必为 wasm 实例占着内存。初始化失败后一直返回同一个错误，由调用方按 fail-open 处理。
+type LazyHasher struct {
+	once sync.Once
+	h    *Hasher
+	err  error
+}
+
+// Hash 实现 HashFunc。
+func (l *LazyHasher) Hash(ctx context.Context, seed [SeedSize]byte, nonce uint64) (uint64, error) {
+	l.once.Do(func() {
+		// 实例要活过这一次请求，不能用请求的 ctx。
+		l.h, l.err = NewHasher(context.Background())
+	})
+	if l.err != nil {
+		return 0, l.err
+	}
+	return l.h.Hash(ctx, seed, nonce)
+}
+
+// Close 释放已经创建的 Hasher；之后再调用 Hash 会返回错误。
+func (l *LazyHasher) Close(ctx context.Context) error {
+	l.once.Do(func() { l.err = errors.New("hashwx is closed") })
+	if l.h == nil {
+		return nil
+	}
+	return l.h.Close(ctx)
+}
+
 // Wasm 返回内嵌的 hashwx.wasm 的副本，验证页把它交给浏览器求解。
 func Wasm() []byte {
 	return append([]byte(nil), hashwxWasm...)

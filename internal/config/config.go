@@ -28,6 +28,7 @@ const (
 	EnvChallengeSecret     = "CHALLENGE_SECRET"
 	EnvChallengeDifficulty = "CHALLENGE_DIFFICULTY"
 	EnvChallengePassTTL    = "CHALLENGE_PASS_TTL"
+	EnvChallengeStrikes    = "CHALLENGE_STRIKES"
 )
 
 const (
@@ -38,6 +39,7 @@ const (
 	maxChallengeDifficulty = 1 << 40
 	minChallengePassTTL    = time.Minute
 	maxChallengePassTTL    = 24 * time.Hour
+	maxChallengeStrikes    = 1000
 )
 
 // Config 是服务的全部配置。
@@ -66,6 +68,9 @@ type Config struct {
 	ChallengeDifficulty uint64
 	// ChallengePassTTL 是通过验证后免验证的时长。
 	ChallengePassTTL time.Duration
+	// ChallengeStrikes：同一个 IP 10 分钟内被判定为攻击这么多次以后，接下来 10 分钟
+	// 它的所有请求都要先通过验证。0 表示不按 IP 统计。
+	ChallengeStrikes int
 }
 
 // Default 返回各配置项的默认值。
@@ -83,6 +88,7 @@ func Default() Config {
 
 		ChallengeDifficulty: challenge.DefaultDifficulty,
 		ChallengePassTTL:    challenge.DefaultPassTTL,
+		ChallengeStrikes:    challenge.DefaultStrikes,
 	}
 }
 
@@ -202,6 +208,15 @@ func FromEnv(getenv func(string) string) (Config, error) {
 			fail(EnvChallengePassTTL, fmt.Errorf("must be between %s and %s, got %s", minChallengePassTTL, maxChallengePassTTL, d))
 		default:
 			cfg.ChallengePassTTL = d
+		}
+	}
+
+	if v := getenv(EnvChallengeStrikes); v != "" {
+		n, err := parseInt(v, 0, maxChallengeStrikes)
+		if err != nil {
+			fail(EnvChallengeStrikes, err)
+		} else {
+			cfg.ChallengeStrikes = n
 		}
 	}
 

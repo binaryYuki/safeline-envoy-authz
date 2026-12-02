@@ -1,12 +1,60 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Checking your browser</title><link rel="preload" as="image" href="https://pic.imgos.cn/img/1304/20261130/b7a4a696ed511ceb0a515c1fc195482d.webp"><style>@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap');body{margin:0;display:flex;height:100vh;font-family:'Inter',-apple-system,BlinkMacSystemFont,sans-serif}main{flex:1;display:flex}.img{position:relative;overflow:hidden;flex:1.4;width:48%;background:url("https://pic.imgos.cn/img/1304/20261130/b7a4a696ed511ceb0a515c1fc195482d.webp")center/cover no-repeat}.info{flex:2;display:flex;flex-direction:column;justify-content:center;padding:40px;background:rgba(255,255,255,.92);text-align:left}h1{margin:0 0 16px;font-size:32px;font-weight:600;color:#1a1a1a;letter-spacing:-0.5px}p{margin:6px 0;color:#374151;font-size:14px;line-height:1.6;font-weight:400}p strong{color:#111827;font-weight:500}a{color:#2563eb;text-decoration:none;font-weight:500;transition:color 0.2s ease}a:hover{color:#1d4ed8;text-decoration:underline}code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;word-break:break-all}.bar{max-width:420px;height:8px;margin:18px 0 8px;border-radius:4px;background:#e5e7eb;overflow:hidden}.fill{width:0;height:100%;border-radius:4px;background:#2563eb;transition:width .3s ease}.muted{color:#6b7280;font-size:13px}[hidden]{display:none!important}.img::after{content:"";position:absolute;inset:-36px 0 0;pointer-events:none;background-image:radial-gradient(ellipse,#fffd 1.4px,transparent 2.3px),radial-gradient(ellipse,#fffb 1px,transparent 2px);background-size:73px 72px,107px 108px;animation:snow 6s linear infinite}@keyframes snow{to{background-position:0 72px,0 108px}}@media (prefers-reduced-motion:reduce){.img::after{animation:none}.fill{transition:none}}@media (max-width:720px){main{flex-direction:column}.img{flex:none;width:100%;height:40vh}}</style></head><body><main><div class="img"></div><div class="info"><div id="pp-checking"><h1>Checking your browser</h1><p><strong>CatYuki PawPatrol</strong></p><p>Paws up! Before you continue, your browser needs to solve a small puzzle to show it is not a robot. This usually takes a few seconds and happens automatically.</p><div class="bar"><div class="fill" id="pp-fill"></div></div><p class="muted" id="pp-state">Starting&hellip;</p><noscript><p>Please enable JavaScript and reload this page to continue.</p></noscript></div>{{if .Blocked}}<div id="pp-blocked" hidden><h1>{{.Status}} {{.StatusText}}</h1><p><strong>CatYuki PawPatrol</strong></p><p>Paws up! You were caught by CatYuki PawPatrol.</p><p>This may be caused by invalid headers, authentication information, or other security-related issues. Please review your request and try again.</p><p>If you believe this was a mistake, you can contact us at <a href="mailto:support@catyuki.com">support@catyuki.com</a> with the event ID below, or visit our <a href="https://status.catyuki.com" target="_blank" rel="noopener">status page</a> for the latest service updates.</p><p>Status: {{.Status}}{{if .EventID}}&nbsp;|&nbsp;Event ID: <code>{{.EventID}}</code>{{end}}</p></div>{{end}}</div></main>
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="color-scheme" content="light dark"><title>Checking your browser</title><link rel="preload" as="image" href="https://pic.imgos.cn/img/1304/20261130/b7a4a696ed511ceb0a515c1fc195482d.webp"><style>body{margin:0;display:flex;height:100vh;height:100dvh;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',sans-serif;background:#fff}main{flex:1;display:flex}.img{position:relative;overflow:hidden;flex:1.4;width:48%;background:url("https://pic.imgos.cn/img/1304/20261130/b7a4a696ed511ceb0a515c1fc195482d.webp")center/cover no-repeat}.info{flex:2;display:flex;flex-direction:column;justify-content:center;padding:40px;background:rgba(255,255,255,.92);text-align:left}h1{margin:0 0 16px;font-size:32px;font-weight:600;color:#1a1a1a;letter-spacing:-0.5px}p{margin:6px 0;color:#374151;font-size:14px;line-height:1.6;font-weight:400}p strong{color:#111827;font-weight:500}a{color:#2563eb;text-decoration:none;font-weight:500;transition:color 0.2s ease}a:hover{color:#1d4ed8;text-decoration:underline}code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;word-break:break-all}.bar{max-width:420px;height:8px;margin:18px 0 8px;border-radius:4px;background:#e5e7eb;overflow:hidden}.fill{width:0;height:100%;border-radius:4px;background:#2563eb;transition:width .3s ease}.muted{color:#6b7280;font-size:13px}.note{color:#92400e}button{align-self:flex-start;margin-top:12px;padding:8px 18px;border:0;border-radius:6px;background:#2563eb;color:#fff;font:inherit;font-size:14px;font-weight:500;cursor:pointer}button:hover{background:#1d4ed8}[hidden]{display:none!important}.img::after{content:"";position:absolute;inset:-36px 0 0;pointer-events:none;background-image:radial-gradient(ellipse,#fffd 1.4px,transparent 2.3px),radial-gradient(ellipse,#fffb 1px,transparent 2px);background-size:73px 72px,107px 108px;animation:snow 6s linear infinite}@keyframes snow{to{background-position:0 72px,0 108px}}@media (prefers-reduced-motion:reduce){.img::after{animation:none}.fill{transition:none}}@media (prefers-color-scheme:dark){body{background:#111827}.info{background:#111827}h1{color:#f9fafb}p{color:#d1d5db}p strong{color:#f3f4f6}a{color:#60a5fa}a:hover{color:#93c5fd}.bar{background:#374151}.fill{background:#3b82f6}.muted{color:#9ca3af}.note{color:#fbbf24}}@media (max-width:720px){main{flex-direction:column}.img{flex:none;width:100%;height:40vh}.info{padding:28px 24px}}</style></head><body><main><div class="img"></div><div class="info"><h1 id="pp-title">Checking your browser</h1><p><strong>CatYuki PawPatrol</strong></p><p id="pp-desc">Paws up! Before you continue, your browser needs to solve a small puzzle to show it is not a robot. This usually takes a few seconds and happens automatically.</p><p class="note" id="pp-note" hidden></p><div class="bar" id="pp-bar" role="progressbar" aria-labelledby="pp-title" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="fill" id="pp-fill"></div></div><p class="muted" id="pp-state" role="status" aria-live="polite"></p><button type="button" id="pp-retry" hidden>Try again</button><noscript><p>Please enable JavaScript and reload this page to continue. / 请启用 JavaScript 后刷新页面。</p></noscript></div></main>
+<script>var PAWPATROL_STATIC = {{.Static}};</script>
 <script>var PAWPATROL = {{.Script}};</script>
 <script>
 (function () {
   "use strict";
-  var D = window.PAWPATROL;
-  var state = document.getElementById("pp-state"), fill = document.getElementById("pp-fill");
-  var workers = [], finished = false;
+  var S = window.PAWPATROL_STATIC, D = window.PAWPATROL;
+  var zh = /^zh\b/i.test(navigator.language || "");
+  var T = zh ? {
+    title: "正在检查你的浏览器",
+    desc: "站住！继续访问之前，你的浏览器需要自动完成一道小计算题，证明你不是机器人。一般只要几秒钟，不需要任何操作。",
+    retry: "重试",
+    starting: "正在开始…",
+    solving: function (pct, secs) { return "正在计算… " + pct + "%，已用 " + secs + " 秒"; },
+    slow: function (secs) { return "这次比平时久一些，请不要关闭页面…（已用 " + secs + " 秒）"; },
+    done: "验证通过，正在返回…",
+    old: "你的浏览器版本太旧，无法完成验证。请更新浏览器后重试。",
+    failed: "验证没有完成：",
+    cookies: "验证已经完成，但你的浏览器禁用了 Cookie，结果无法保存。请允许本站使用 Cookie 后重试。",
+    loop: "验证已经完成，但页面一直要求重新验证。可能是 Cookie 被拦截，或者你的网络在频繁切换。请稍等一分钟再重试。",
+    rate: "你的请求太频繁了，需要重新验证一次。",
+    strikes: "你所在的网络最近有多次请求被拦截，需要先完成验证。"
+  } : {
+    title: "Checking your browser",
+    starting: "Starting…",
+    solving: function (pct, secs) { return "Solving… " + pct + "% · " + secs + "s"; },
+    slow: function (secs) { return "This is taking longer than usual. Please keep this page open… (" + secs + "s)"; },
+    done: "Verified, taking you back…",
+    old: "Your browser is too old to complete the check. Please update it and try again.",
+    failed: "The check did not finish: ",
+    cookies: "The check finished, but cookies are disabled in your browser so the result cannot be saved. Please allow cookies for this site and try again.",
+    loop: "The check finished, but this page keeps asking again. Cookies may be blocked, or your network keeps changing. Please wait a minute and try again.",
+    rate: "You are sending requests too quickly, so we need to check your browser again.",
+    strikes: "Several recent requests from your network were blocked, so we need to check your browser first."
+  };
+  function $(id) { return document.getElementById(id); }
+  var state = $("pp-state"), fill = $("pp-fill"), bar = $("pp-bar"), retry = $("pp-retry");
 
+  if (zh) {
+    document.documentElement.lang = "zh-CN";
+    document.title = T.title;
+    $("pp-title").textContent = T.title;
+    $("pp-desc").textContent = T.desc;
+    retry.textContent = T.retry;
+  }
+  state.textContent = T.starting;
+  if (D.reason && typeof T[D.reason] === "string") {
+    $("pp-note").textContent = T[D.reason];
+    $("pp-note").hidden = false;
+  }
+  retry.onclick = function () { location.reload(); };
+
+  var workers = [], alive = 0, finished = false;
+  function progress(pct) {
+    fill.style.width = pct + "%";
+    bar.setAttribute("aria-valuenow", pct);
+  }
   function stop() {
     finished = true;
     for (var i = 0; i < workers.length; i++) workers[i].terminate();
@@ -14,19 +62,28 @@
   function fail(msg) {
     stop();
     state.textContent = msg;
+    retry.hidden = false;
+  }
+  // recentSolves 返回最近一分钟内（含这一次）在这个标签页里解出的次数，用来发现"解完又被要求验证"的死循环。
+  function recentSolves() {
+    try {
+      var now = Date.now(), list = JSON.parse(sessionStorage.getItem("pp-solves") || "[]");
+      list = list.filter(function (t) { return now - t < 60000; });
+      list.push(now);
+      sessionStorage.setItem("pp-solves", JSON.stringify(list));
+      return list.length;
+    } catch (e) {
+      return 1;
+    }
   }
   function solved(nonce) {
     stop();
-    fill.style.width = "100%";
-    if (!D.reload) {
-      // 被判定为攻击的请求：算完以后照样显示拦截页。
-      document.getElementById("pp-checking").hidden = true;
-      document.getElementById("pp-blocked").hidden = false;
-      return;
-    }
-    document.cookie = D.cookie + "=" + D.token + "." + nonce + "; Path=/; Max-Age=" + D.maxAge +
+    progress(100);
+    document.cookie = S.cookie + "=" + D.token + "." + nonce + "; Path=/; Max-Age=" + D.maxAge +
       "; SameSite=Lax" + (location.protocol === "https:" ? "; Secure" : "");
-    state.textContent = "Verified, taking you back…";
+    if (document.cookie.indexOf(S.cookie + "=") < 0) return fail(T.cookies);
+    if (recentSolves() > 3) return fail(T.loop);
+    state.textContent = T.done;
     if (D.method === "GET" || D.method === "HEAD") {
       location.reload();
     } else {
@@ -36,39 +93,51 @@
   }
 
   if (typeof WebAssembly !== "object" || typeof Worker !== "function" || typeof BigInt !== "function") {
-    fail("Your browser is too old to complete the check. Please update it and try again.");
+    fail(T.old);
     return;
   }
 
-  var raw = atob(D.wasm), bytes = new Uint8Array(raw.length);
+  var raw = atob(S.wasm), bytes = new Uint8Array(raw.length);
   for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-  var url = URL.createObjectURL(new Blob([D.worker], { type: "text/javascript" }));
+  var url = URL.createObjectURL(new Blob([S.worker], { type: "text/javascript" }));
   var started = Date.now(), hashes = 0;
 
+  // 一个 Worker 出错（比如低端手机上内存不够）不影响其他的，全部出错才算失败。
+  function workerFailed(w, msg) {
+    if (finished || w.dead) return;
+    w.dead = true;
+    w.terminate();
+    if (--alive <= 0) fail(T.failed + msg);
+  }
+  function start(mod, i, n) {
+    var w = new Worker(url);
+    w.onmessage = function (e) {
+      var m = e.data;
+      if (finished) return;
+      if (m.error) return workerFailed(w, m.error);
+      if (m.nonce) return solved(m.nonce);
+      hashes += m.done;
+      // 进度是"到现在为止已经解出的概率"：平均算 difficulty 次哈希能解出。
+      var pct = Math.min(99, Math.floor((1 - Math.exp(-hashes / D.difficulty)) * 100));
+      var secs = Math.round((Date.now() - started) / 1000);
+      progress(pct);
+      state.textContent = hashes > 3 * D.difficulty ? T.slow(secs) : T.solving(pct, secs);
+    };
+    w.onerror = function (e) {
+      if (e && e.preventDefault) e.preventDefault();
+      workerFailed(w, (e && e.message) || "worker error");
+    };
+    w.postMessage({ module: mod, c: D.c, target: D.target, nonceBits: S.nonceBits, start: i, step: n });
+    workers.push(w);
+    alive++;
+  }
+
   WebAssembly.compile(bytes).then(function (mod) {
-    var n = Math.max(1, Math.min(navigator.hardwareConcurrency || 2, 8));
-    state.textContent = "Solving…";
-    for (var i = 0; i < n; i++) {
-      var w = new Worker(url);
-      w.onmessage = function (e) {
-        var m = e.data;
-        if (finished) return;
-        if (m.error) return fail("The check failed: " + m.error);
-        if (m.nonce) return solved(m.nonce);
-        hashes += m.done;
-        // 显示"到现在为止已经解出的概率"，平均算 difficulty 次哈希能解出。
-        var p = 1 - Math.exp(-hashes / D.difficulty);
-        fill.style.width = Math.min(99, Math.floor(p * 100)) + "%";
-        var secs = (Date.now() - started) / 1000;
-        state.textContent = "Solving… " + (hashes / 1e6).toFixed(1) + "M hashes, " +
-          Math.round(hashes / Math.max(secs, 0.001) / 1000) + " kH/s";
-      };
-      w.onerror = function (e) { if (!finished) fail("The check failed: " + (e.message || "worker error")); };
-      w.postMessage({ module: mod, c: D.c, target: D.target, nonceBits: D.nonceBits, start: i, step: n });
-      workers.push(w);
-    }
+    // 留一个核给页面本身，手机上不至于卡住。
+    var n = Math.max(1, Math.min((navigator.hardwareConcurrency || 2) - 1, 8));
+    for (var i = 0; i < n; i++) start(mod, i, n);
   }).catch(function (err) {
-    fail("The check failed: " + err);
+    fail(T.failed + err);
   });
 })();
 </script></body></html>

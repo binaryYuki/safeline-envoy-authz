@@ -8,6 +8,8 @@
 //     每个哈希函数用 65536 个 nonce（HashWX 对浏览器的建议值），平均要算"难度"次哈希。
 //   - 浏览器把 token "." N 写进 cookie，之后的请求带着它。服务端验证一次后缓存结果，
 //     同时按 cookie 统计请求频率，太快就作废，要求重新验证。
+//   - 另外按客户端 IP 统计被判定为攻击的次数：短时间内攻击太多的 IP 进入"可疑"状态，
+//     这段时间里它的所有请求都必须带有效的验证 cookie。
 package challenge
 
 import (
@@ -20,6 +22,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"math"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,6 +51,12 @@ const (
 	RateWindow = time.Minute
 	RateLimit  = 600
 
+	// DefaultStrikes、StrikeWindow 和 StrikePenalty：同一个 IP 在 StrikeWindow 内被判定为攻击
+	// DefaultStrikes 次，之后的 StrikePenalty 时间里所有请求都要先通过验证。
+	DefaultStrikes = 5
+	StrikeWindow   = 10 * time.Minute
+	StrikePenalty  = 10 * time.Minute
+
 	payloadVersion = 1
 	payloadSize    = 1 + 8 + 8 + bindingSize + 16
 	bindingSize    = 16
@@ -56,7 +65,8 @@ const (
 	// maxClockSkew 允许多个副本之间的时钟有少量偏差。
 	maxClockSkew = time.Minute
 
-	// maxTracked 是每个副本最多记住的 cookie 数，超过以后新 cookie 仍然验证，但不再统计频率。
+	// maxTracked 是每个副本最多记住的 cookie 数（以及 IP 数），超过以后新 cookie 仍然验证，
+	// 但不再统计频率。只有解出来的 cookie 才会被记住，所以占满它需要付出相应的计算量。
 	maxTracked    = 100_000
 	sweepInterval = 30 * time.Second
 )
@@ -77,6 +87,8 @@ type Options struct {
 	Difficulty uint64
 	// PassTTL 是通过验证后免验证的时长，0 表示用 DefaultPassTTL。
 	PassTTL time.Duration
+	// Strikes 是进入可疑状态需要的攻击次数，0 表示不按 IP 统计。
+	Strikes int
 	// Hash 是 HashWX 的实现。
 	Hash HashFunc
 	// Now 为空时用 time.Now。
@@ -91,13 +103,26 @@ type Gate struct {
 	hash       HashFunc
 	now        func() time.Time
 
+	strikeLimit int
+
 	mu        sync.Mutex
 	passes    map[string]*pass
+	strikes   map[string]*strike
 	nextSweep time.Time
 }
 
+// strike 记录一个 IP 最近被判定为攻击的次数。
+type strike struct {
+	windowStart  time.Time
+	count        int
+	suspectUntil time.Time
+}
+
+func (s *strike) expired(now time.Time) bool {
+	return now.After(s.suspectUntil) && now.Sub(s.windowStart) >= StrikeWindow
+}
+
 type pass struct {
-	valid       bool
 	binding     [bindingSize]byte
 	expires     time.Time
 	windowStart time.Time
@@ -120,6 +145,10 @@ func New(opts Options) (*Gate, error) {
 		hash:       opts.Hash,
 		now:        opts.Now,
 		passes:     map[string]*pass{},
+		strikes:    map[string]*strike{},
+	}
+	if opts.Strikes > 0 {
+		g.strikeLimit = opts.Strikes
 	}
 	if g.difficulty == 0 {
 		g.difficulty = DefaultDifficulty
@@ -202,12 +231,14 @@ func (g *Gate) Check(ctx context.Context, cookieHeader, clientIP, userAgent stri
 	}
 	g.mu.Unlock()
 
+	// 只有解出来的 cookie 才缓存。无效的每次重新判断（最多算一次哈希）：
+	// 缓存它们的话，随便换 nonce 就能把缓存撑满，让频率统计失效。
 	p, err := g.verify(ctx, value, now)
-	if p == nil {
-		// 签名都不对的 cookie 不缓存，免得被随便伪造的值撑满。
+	if p == nil || p.binding != b {
 		return ResultNone, nil
 	}
 	if err != nil {
+		// HashWX 出错：这一次放行，但不缓存，恢复以后重新验证。
 		return ResultPass, err
 	}
 
@@ -226,7 +257,7 @@ func (g *Gate) Check(ctx context.Context, cookieHeader, clientIP, userAgent stri
 
 // observe 判断这个 cookie 对当前客户端是否有效，有效时计入一次请求。调用方持有 g.mu。
 func (p *pass) observe(now time.Time, b [bindingSize]byte) Result {
-	if !p.valid || now.After(p.expires) || p.binding != b {
+	if now.After(p.expires) || p.binding != b {
 		return ResultNone
 	}
 	if p.revoked {
@@ -243,8 +274,8 @@ func (p *pass) observe(now time.Time, b [bindingSize]byte) Result {
 	return ResultPass
 }
 
-// verify 解析并验证 cookie。签名不对时返回 nil；签名对但答案无效、过期时返回 valid=false 的记录，
-// 这样同一个错误答案不会被反复计算。HashWX 出错时返回 valid=true 的记录和错误（fail-open）。
+// verify 解析并验证 cookie，无效（签名不对、过期、答案不对）时返回 nil。
+// HashWX 出错时返回记录和错误，由调用方按 fail-open 处理。
 func (g *Gate) verify(ctx context.Context, value string, now time.Time) (*pass, error) {
 	parts := strings.Split(value, ".")
 	if len(parts) != 3 {
@@ -266,15 +297,59 @@ func (g *Gate) verify(ctx context.Context, value string, now time.Time) (*pass, 
 
 	nonce, err := strconv.ParseUint(parts[2], 10, 64)
 	if err != nil || difficulty == 0 || issued.After(now.Add(maxClockSkew)) || now.After(p.expires) {
-		return p, nil
+		return nil, nil
 	}
 	h, err := g.hash.Hash(ctx, Seed(mac, nonce), nonce)
 	if err != nil {
-		p.valid = true
 		return p, err
 	}
-	p.valid = h < target(difficulty)
+	if h >= target(difficulty) {
+		return nil, nil
+	}
 	return p, nil
+}
+
+// Strike 记录一次来自 clientIP 的攻击，返回这个 IP 是否（因此）处于可疑状态。
+func (g *Gate) Strike(clientIP string) bool {
+	if g.strikeLimit == 0 {
+		return false
+	}
+	now := g.now()
+	key := strikeKey(clientIP)
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	st, ok := g.strikes[key]
+	if !ok {
+		g.sweepLocked(now)
+		if len(g.strikes) >= maxTracked {
+			return false
+		}
+		st = &strike{windowStart: now}
+		g.strikes[key] = st
+	}
+	if now.Sub(st.windowStart) >= StrikeWindow {
+		st.windowStart, st.count = now, 0
+	}
+	st.count++
+	if st.count >= g.strikeLimit {
+		st.suspectUntil = now.Add(StrikePenalty)
+	}
+	return now.Before(st.suspectUntil)
+}
+
+// Suspect 报告 clientIP 现在是否处于可疑状态。
+func (g *Gate) Suspect(clientIP string) bool {
+	if g.strikeLimit == 0 {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if len(g.strikes) == 0 {
+		return false
+	}
+	st, ok := g.strikes[strikeKey(clientIP)]
+	return ok && g.now().Before(st.suspectUntil)
 }
 
 func (g *Gate) sign(payload string) []byte {
@@ -293,6 +368,11 @@ func (g *Gate) sweepLocked(now time.Time) {
 	for k, p := range g.passes {
 		if now.After(p.expires) {
 			delete(g.passes, k)
+		}
+	}
+	for k, st := range g.strikes {
+		if st.expired(now) {
+			delete(g.strikes, k)
 		}
 	}
 }
@@ -314,12 +394,37 @@ func target(difficulty uint64) uint64 {
 	return math.MaxUint64 / difficulty
 }
 
-// binding 把 cookie 绑定到客户端 IP 和 User-Agent，被偷走的 cookie 换个地方用不了。
+// binding 把 cookie 绑定到客户端所在的网段和 User-Agent，被偷走的 cookie 换个地方用不了。
+// 绑定网段（IPv4 /24、IPv6 /64）而不是完整 IP：手机切换基站、IPv6 隐私地址轮换时不用重新验证。
 func binding(clientIP, userAgent string) [bindingSize]byte {
-	sum := sha256.Sum256([]byte(clientIP + "\x00" + userAgent))
+	sum := sha256.Sum256([]byte(ipPrefix(clientIP, 24) + "\x00" + userAgent))
 	var b [bindingSize]byte
 	copy(b[:], sum[:])
 	return b
+}
+
+// strikeKey 是按 IP 统计攻击时用的键：IPv4 用完整地址（同网段的邻居不受牵连），
+// IPv6 用 /64（一个用户通常拥有整个 /64）。
+func strikeKey(clientIP string) string {
+	return ipPrefix(clientIP, 32)
+}
+
+// ipPrefix 返回 IP 所在的网段：IPv4 取 v4Bits 位，IPv6 取 /64。不是合法 IP 时原样返回。
+func ipPrefix(ip string, v4Bits int) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	addr = addr.Unmap().WithZone("")
+	bits := 64
+	if addr.Is4() {
+		bits = v4Bits
+	}
+	prefix, err := addr.Prefix(bits)
+	if err != nil {
+		return ip
+	}
+	return prefix.String()
 }
 
 // cookieValue 从 Cookie 头里取出某个 cookie 的值。多个 Cookie 头可能被合并成
