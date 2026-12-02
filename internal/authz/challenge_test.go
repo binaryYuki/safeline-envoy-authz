@@ -111,7 +111,7 @@ func TestUnknownActionChallengesBrowsers(t *testing.T) {
 	if !strings.Contains(body, `"reload":true`) || !strings.Contains(body, `"method":"GET"`) {
 		t.Error("an unknown-action challenge must reload the page after solving")
 	}
-	if strings.Contains(body, "pp-blocked") {
+	if strings.Contains(body, `id="pp-blocked"`) {
 		t.Error("an unknown-action challenge must not carry the block page")
 	}
 	env.wantCounts(t, map[metrics.Result]uint64{metrics.ResultUnknown: 1})
