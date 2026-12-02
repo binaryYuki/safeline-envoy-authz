@@ -36,6 +36,9 @@ Dockerfile
 | `XFF_TRUSTED_HOPS` | `1` | 与网关 ClientTrafficPolicy 的 `numTrustedHops` 保持一致 |
 | `MAX_BODY_BYTES` | `131072` | 送给 detector 的请求体上限，超出的部分截断（Envoy 那边也有上限） |
 | `LOG_LEVEL` | `info` | slog 日志级别 |
+| `CHALLENGE_SECRET` | 空 | HashWX 浏览器验证的 HMAC 密钥（≥32 字节，所有副本相同）；为空不启用，monitor 模式下也不启用 |
+| `CHALLENGE_DIFFICULTY` | `3000000` | 解一次验证平均需要的哈希次数 |
+| `CHALLENGE_PASS_TTL` | `5m` | 通过验证后免验证的时长 |
 
 ## detection.Request 的实现
 t1k-go 的接口：

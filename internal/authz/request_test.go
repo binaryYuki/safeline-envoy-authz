@@ -137,6 +137,7 @@ func TestBuildRequestHeader(t *testing.T) {
 		XFF:       "203.0.113.7, 198.51.100.1",
 		RequestID: "6f1c2b9a-8e4d-4f30-92ab-45cd00000001",
 		Accept:    "*/*",
+		UserAgent: "curl/8.0",
 	}
 	if info != wantInfo {
 		t.Errorf("info = %+v, want %+v", info, wantInfo)

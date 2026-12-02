@@ -20,6 +20,7 @@ import (
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
 	"github.com/binaryYuki/safeline-envoy-authz/internal/authz"
+	"github.com/binaryYuki/safeline-envoy-authz/internal/challenge"
 	"github.com/binaryYuki/safeline-envoy-authz/internal/config"
 	"github.com/binaryYuki/safeline-envoy-authz/internal/detector"
 	"github.com/binaryYuki/safeline-envoy-authz/internal/httpapi"
@@ -65,6 +66,9 @@ func run() error {
 	}
 	defer client.Close()
 
+	gate, closeGate := newChallengeGate(cfg, logger)
+	defer closeGate()
+
 	grpcServer := grpc.NewServer()
 	authv3.RegisterAuthorizationServer(grpcServer, authz.NewServer(client, authz.Options{
 		Mode:         cfg.Mode,
@@ -72,6 +76,7 @@ func run() error {
 		MaxBodyBytes: cfg.MaxBodyBytes,
 		Logger:       logger,
 		Metrics:      m,
+		Challenge:    gate,
 	}))
 	healthpb.RegisterHealthServer(grpcServer, health.NewServer())
 
@@ -120,6 +125,9 @@ func run() error {
 		"pool_size", cfg.PoolSize,
 		"xff_trusted_hops", cfg.XFFTrustedHops,
 		"max_body_bytes", cfg.MaxBodyBytes,
+		"challenge", gate != nil,
+		"challenge_difficulty", cfg.ChallengeDifficulty,
+		"challenge_pass_ttl", cfg.ChallengePassTTL.String(),
 	)
 
 	var runErr error
@@ -134,6 +142,38 @@ func run() error {
 	shutdown(logger, grpcServer, httpServer)
 	logger.Info("stopped")
 	return runErr
+}
+
+// newChallengeGate 在配置了 CHALLENGE_SECRET 时创建 HashWX 验证。
+// HashWX 初始化失败时不启用验证而不是退出：验证出问题不能影响业务（fail-open）。
+func newChallengeGate(cfg config.Config, logger *slog.Logger) (*challenge.Gate, func()) {
+	noop := func() {}
+	if cfg.ChallengeSecret == "" {
+		return nil, noop
+	}
+	if cfg.Mode != authz.ModeBlock {
+		logger.Warn("CHALLENGE_SECRET is set but T1K_MODE is not block; the challenge is disabled")
+		return nil, noop
+	}
+	ctx := context.Background()
+	hasher, err := challenge.NewHasher(ctx)
+	if err != nil {
+		logger.Error("cannot start HashWX, the challenge is disabled", "error", err.Error())
+		return nil, noop
+	}
+	closeHasher := func() { _ = hasher.Close(ctx) }
+	gate, err := challenge.New(challenge.Options{
+		Secret:     []byte(cfg.ChallengeSecret),
+		Difficulty: cfg.ChallengeDifficulty,
+		PassTTL:    cfg.ChallengePassTTL,
+		Hash:       hasher,
+	})
+	if err != nil {
+		closeHasher()
+		logger.Error("cannot create the challenge, it is disabled", "error", err.Error())
+		return nil, noop
+	}
+	return gate, closeHasher
 }
 
 // shutdown 先优雅停止 gRPC（最多等 gracefulTimeout，超时后强制停止），再关闭 HTTP 端口。

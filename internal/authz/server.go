@@ -18,6 +18,7 @@ import (
 	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc/codes"
 
+	"github.com/binaryYuki/safeline-envoy-authz/internal/challenge"
 	"github.com/binaryYuki/safeline-envoy-authz/internal/detector"
 	"github.com/binaryYuki/safeline-envoy-authz/internal/metrics"
 )
@@ -54,6 +55,7 @@ const (
 	failDetectError   = "detect_error"
 	failDetectTimeout = "detect_timeout"
 	failUnknownAction = "unknown_action"
+	failChallenge     = "challenge"
 
 	blockMessage      = "Paws up! This request was caught by CatYuki PawPatrol."
 	fallbackBlockBody = `{"event_id":"","message":"` + blockMessage + `","status":403,"success":false}`
@@ -70,6 +72,9 @@ type Options struct {
 	Metrics *metrics.Metrics
 	// WarnInterval 是同类故障日志的最小间隔，0 表示用 DefaultWarnInterval。
 	WarnInterval time.Duration
+	// Challenge 不为空且是 block 模式时启用 HashWX 验证：
+	// detector 返回未知动作时，浏览器要先通过验证；判定为攻击时，浏览器先做验证再看到拦截页。
+	Challenge *challenge.Gate
 }
 
 // Server 实现 envoy.service.auth.v3.Authorization。
@@ -82,6 +87,8 @@ type Server struct {
 	log     *slog.Logger
 	metrics *metrics.Metrics
 	limiter *logLimiter
+	// gate 只在 block 模式下设置，monitor 模式承诺不影响任何请求。
+	gate *challenge.Gate
 }
 
 // NewServer 创建 ext_authz 服务。
@@ -102,7 +109,12 @@ func NewServer(det detector.Detector, opts Options) *Server {
 	if mode != ModeBlock {
 		mode = ModeMonitor
 	}
+	var gate *challenge.Gate
+	if mode == ModeBlock {
+		gate = opts.Challenge
+	}
 	return &Server{
+		gate:    gate,
 		det:     det,
 		mode:    mode,
 		reqOpts: RequestOptions{TrustedHops: opts.TrustedHops, MaxBodyBytes: opts.MaxBodyBytes},
@@ -151,10 +163,35 @@ func (s *Server) Check(ctx context.Context, req *authv3.CheckRequest) (resp *aut
 		return s.onAttack(ctx, res, info), nil
 	default:
 		s.metrics.Observe(metrics.ResultUnknown, elapsed)
+		return s.onUnknown(ctx, res, info), nil
+	}
+}
+
+// onUnknown 处理 detector 返回的未知动作（通常是没有加载策略）。
+// 没有启用验证时放行；启用时，浏览器必须带着有效的验证 cookie，否则返回验证页。
+// 非浏览器请求（API、curl）没法做验证，一律放行，保持 fail-open。
+func (s *Server) onUnknown(ctx context.Context, res *detection.Result, info RequestInfo) *authv3.CheckResponse {
+	if s.gate == nil {
 		s.warn(failUnknownAction, "detector returned an unknown action (policy probably not loaded), failing open",
 			info, slog.String("action", actionString(res)))
-		return allowResponse(), nil
+		return allowResponse()
 	}
+	s.warn(failUnknownAction, "detector returned an unknown action (policy probably not loaded), browsers must pass the challenge",
+		info, slog.String("action", actionString(res)))
+
+	result, err := s.gate.Check(ctx, info.Cookie, info.ClientIP, info.UserAgent)
+	if err != nil {
+		s.warn(failChallenge, "challenge verification failed, failing open", info, slog.String("error", err.Error()))
+	}
+	if result == challenge.ResultPass || !wantsHTML(info.Accept) {
+		return allowResponse()
+	}
+	page, err := s.renderChallenge(info, nil)
+	if err != nil {
+		s.warn(failChallenge, "cannot render challenge page, failing open", info, slog.String("error", err.Error()))
+		return allowResponse()
+	}
+	return deniedResponse(http.StatusForbidden, "text/html; charset=utf-8", page)
 }
 
 // onAttack 记录攻击日志，并按模式决定放行还是拦截。
@@ -178,6 +215,15 @@ func (s *Server) onAttack(ctx context.Context, res *detection.Result, info Reque
 	)
 	if s.mode != ModeBlock {
 		return allowResponse()
+	}
+	// 启用验证时，浏览器先做一次工作量证明，算完以后仍然看到拦截页：
+	// 拦截结果不变，只是让攻击者多付出计算成本。
+	if s.gate != nil && wantsHTML(info.Accept) {
+		page, err := s.renderChallenge(info, &blockedInfo{Status: status, EventID: detector.EventID(res)})
+		if err == nil {
+			return deniedResponse(status, "text/html; charset=utf-8", page)
+		}
+		s.warn(failChallenge, "cannot render challenge page, serving the block page", info, slog.String("error", err.Error()))
 	}
 	return denyResponse(status, res, info.Accept)
 }
@@ -257,6 +303,11 @@ func denyResponse(status int, res *detection.Result, accept string) *authv3.Chec
 			contentType, body = "text/html; charset=utf-8", page
 		}
 	}
+	return deniedResponse(status, contentType, body)
+}
+
+// deniedResponse 返回一个由 Envoy 直接回给客户端的响应。
+func deniedResponse(status int, contentType, body string) *authv3.CheckResponse {
 	return &authv3.CheckResponse{
 		Status: &rpcstatus.Status{Code: int32(codes.PermissionDenied)},
 		HttpResponse: &authv3.CheckResponse_DeniedResponse{

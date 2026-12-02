@@ -15,6 +15,7 @@ gRPC ext_authz 默认把**所有请求头**都转发给鉴权服务，不需要�
 - **结果判定**：只有 detector 明确返回拦截动作（T1K 首字节 `?`）才算攻击；`.` 是放行；其他未知动作一律放行并计入 `unknown`。没有加载策略的 detector 返回的是 `,`，不会被当成拦截。
 - **真实客户端 IP**：取 `x-forwarded-for` 从右往左第 `XFF_TRUSTED_HOPS + 1` 个条目；条目不够或不是合法 IP 时用连接的对端地址。
 - **拦截响应**：HTTP 状态码用 detector 给出的值（默认 403），`content-type: application/json`，`cache-control: no-store`，body 里带 `event_id`。
+- **浏览器验证（可选）**：配置了 `CHALLENGE_SECRET` 且是 `block` 模式时启用，见下面的"HashWX 浏览器验证"。
 - **攻击日志**：每次判定为攻击（不论模式）输出一行 JSON，`msg` 为 `safeline_detect`，包含 `mode`、`action`、`event_id`、`status`、`method`、`host`、`path`、`client_ip`、`xff`、`request_id`。正常放行的请求不打日志；故障日志按类别限速，每 10 秒最多一条。
 
 ## 配置
@@ -32,6 +33,26 @@ gRPC ext_authz 默认把**所有请求头**都转发给鉴权服务，不需要�
 | `XFF_TRUSTED_HOPS` | `1` | 与网关 ClientTrafficPolicy 的 `numTrustedHops` 保持一致 |
 | `MAX_BODY_BYTES` | `131072` | 送给 detector 的请求体上限，超出的部分截断 |
 | `LOG_LEVEL` | `info` | `debug`、`info`、`warn`、`error` |
+| `CHALLENGE_SECRET` | 空 | HashWX 验证的 HMAC 密钥，至少 32 字节，所有副本必须相同。为空表示不启用验证。从 Secret 注入，不要写进仓库 |
+| `CHALLENGE_DIFFICULTY` | `3000000` | 解一次验证平均需要的哈希次数（1 到 2^40） |
+| `CHALLENGE_PASS_TTL` | `5m` | 通过验证后免验证的时长（1m 到 24h） |
+
+## HashWX 浏览器验证
+
+用 [HashWX](https://github.com/tevador/hashwx) 做工作量证明：浏览器在验证页里用 WebAssembly 暴力求解，服务端只算一次哈希就能验证。只在 `block` 模式下、配置了 `CHALLENGE_SECRET` 时启用；只对浏览器（`Accept` 里有 `text/html`）生效，API 客户端的行为不变。
+
+| detector 结果 | 浏览器 | 其他客户端 |
+|---|---|---|
+| `.` 放行 | 放行 | 放行 |
+| `?` 攻击 | 先做一次验证，算完**仍然显示拦截页**（只是增加攻击者的成本），带不带验证 cookie 都一样 | JSON 拦截响应 |
+| 未知动作（如 `,`，策略没加载） | 没有有效的验证 cookie 时返回验证页；通过后 `CHALLENGE_PASS_TTL` 内不再验证；同一个 cookie 1 分钟内超过 600 次请求就作废，要求重新验证 | 放行（没法做验证，保持 fail-open） |
+| 检测失败、超时 | 放行 | 放行 |
+
+- 验证页由 ext_authz 直接返回（状态码 403，`cache-control: no-store`），wasm 内嵌在页面里，**不需要改 Envoy 配置**。
+- 挑战是无状态的：签发时间、难度、客户端绑定（IP + User-Agent 的哈希）用 HMAC 签名后交给浏览器；解出后浏览器把答案写进 `pawpatrol_pass` cookie。换 IP 或 UA 要重新验证。
+- 每个副本各自缓存验证结果、各自计数，所以多副本时的频率上限是"每个副本 600 次/分钟"。
+- 难度 300 万时，桌面浏览器（8 个 Worker）一般 1～3 秒，手机可能要 5～15 秒。
+- HashWX 本身出错时放行（fail-open）并记录 `category=challenge` 的日志。
 
 ## 端口
 

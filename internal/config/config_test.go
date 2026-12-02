@@ -28,6 +28,9 @@ func TestFromEnvDefaults(t *testing.T) {
 		XFFTrustedHops: 1,
 		MaxBodyBytes:   131072,
 		LogLevel:       slog.LevelInfo,
+
+		ChallengeDifficulty: 3_000_000,
+		ChallengePassTTL:    5 * time.Minute,
 	}
 	if cfg != want {
 		t.Errorf("defaults = %+v, want %+v", cfg, want)
@@ -45,6 +48,10 @@ func TestFromEnvOverrides(t *testing.T) {
 		"XFF_TRUSTED_HOPS": "0",
 		"MAX_BODY_BYTES":   "0",
 		"LOG_LEVEL":        "debug",
+
+		"CHALLENGE_SECRET":     "0123456789abcdef0123456789abcdef",
+		"CHALLENGE_DIFFICULTY": "1000",
+		"CHALLENGE_PASS_TTL":   "10m",
 	}))
 	if err != nil {
 		t.Fatalf("FromEnv: %v", err)
@@ -59,6 +66,10 @@ func TestFromEnvOverrides(t *testing.T) {
 		XFFTrustedHops: 0,
 		MaxBodyBytes:   0,
 		LogLevel:       slog.LevelDebug,
+
+		ChallengeSecret:     "0123456789abcdef0123456789abcdef",
+		ChallengeDifficulty: 1000,
+		ChallengePassTTL:    10 * time.Minute,
 	}
 	if cfg != want {
 		t.Errorf("config = %+v, want %+v", cfg, want)
@@ -76,6 +87,10 @@ func TestFromEnvRejectsInvalidValues(t *testing.T) {
 		"DETECTOR_ADDR":    "no-port",
 		"GRPC_LISTEN":      "9000",
 		"HTTP_LISTEN":      ":http-port",
+
+		"CHALLENGE_SECRET":     "too-short",
+		"CHALLENGE_DIFFICULTY": "hard",
+		"CHALLENGE_PASS_TTL":   "forever",
 	}
 	for name, value := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -98,6 +113,11 @@ func TestFromEnvMoreInvalidValues(t *testing.T) {
 		{"POOL_SIZE", "eight"},
 		{"DETECTOR_ADDR", ":8000"},
 		{"DETECTOR_ADDR", "detector:99999"},
+		{"CHALLENGE_DIFFICULTY", "0"},
+		{"CHALLENGE_DIFFICULTY", "-5"},
+		{"CHALLENGE_DIFFICULTY", "2000000000000"},
+		{"CHALLENGE_PASS_TTL", "30s"},
+		{"CHALLENGE_PASS_TTL", "48h"},
 	}
 	for _, tc := range cases {
 		if _, err := FromEnv(envFrom(map[string]string{tc.name: tc.value})); err == nil {

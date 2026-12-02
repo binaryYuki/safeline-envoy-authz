@@ -43,6 +43,9 @@ type RequestInfo struct {
 	RequestID string
 	// Accept 是客户端的 Accept 头，用来决定拦截页返回 HTML 还是 JSON。
 	Accept string
+	// UserAgent 和 Cookie 用于 HashWX 验证：cookie 绑定客户端 IP 和 UA。不要写进日志。
+	UserAgent string
+	Cookie    string
 }
 
 type headerField struct {
@@ -69,7 +72,15 @@ func BuildRequest(req *authv3.CheckRequest, opts RequestOptions) (*detector.RawR
 	host := firstNonEmpty(httpReq.GetHost(), headerValue(headers, ":authority"), headerValue(headers, "host"))
 	xff := headerValue(headers, "x-forwarded-for")
 
-	info := RequestInfo{Method: method, Host: host, Path: path, XFF: xff, Accept: headerValue(headers, "accept")}
+	info := RequestInfo{
+		Method:    method,
+		Host:      host,
+		Path:      path,
+		XFF:       xff,
+		Accept:    headerValue(headers, "accept"),
+		UserAgent: headerValue(headers, "user-agent"),
+		Cookie:    headerValue(headers, "cookie"),
+	}
 	if method == "" {
 		return nil, info, errNoMethod
 	}

@@ -26,6 +26,14 @@
 | N1 | 多架构镜像 `linux/amd64` 和 `linux/arm64`，运行时基础镜像用 distroless static，以 nonroot 用户运行，`CGO_ENABLED=0`。 |
 | N2 | 镜像标签：`sha-<短 commit>`、`vX.Y.Z`（打 git tag 时），以及 `latest`。gitops 里只用 `sha-` 或版本号标签，不用 latest。 |
 | N3 | 空闲时内存 < 32Mi；检测本身（不含 detector）增加的延迟 p50 < 1ms。连接池大小可配（`POOL_SIZE`，默认 32）。 |
-| N4 | 依赖：`github.com/chaitin/t1k-go`、`github.com/envoyproxy/go-control-plane/envoy`、`google.golang.org/grpc`，日志用标准库 `log/slog`。不引入其他重依赖。 |
+| N4 | 依赖：`github.com/chaitin/t1k-go`、`github.com/envoyproxy/go-control-plane/envoy`、`google.golang.org/grpc`，日志用标准库 `log/slog`。不引入其他重依赖。例外：HashWX 浏览器验证用 `github.com/tetratelabs/wazero`（纯 Go、无其他依赖）在服务端运行 hashwx.wasm。 |
 | N5 | 单元测试覆盖：请求头拼装（包括伪头部过滤、Host 处理、多值头）、客户端 IP 选择、模式和 fail-open 逻辑（用假的 detector）。CI 里必须跑 `go vet` 和 `go test -race`。 |
 | N6 | 集成测试（CI 中运行）：用 `chaitin/safeline-detector-g`（amd64）作为 service container。detector 单独运行**不识别任何攻击**（见 context.md），所以 CI 里只验证 T1K 往返成功（结果落在 pass 或 unknown，而不是 error 或 timeout）、block 模式下不误拦、canary 返回 503，以及 detector 停掉之后的 fail-open，不验证识别率。识别率的验证在集群里做。 |
+
+## 浏览器验证（HashWX，可选）
+| ID | 需求 |
+|---|---|
+| C1 | 配置 `CHALLENGE_SECRET` 且 `T1K_MODE=block` 时启用；monitor 模式下不启用，保证 monitor 不影响任何请求。 |
+| C2 | detector 返回 `?` 时，浏览器（`Accept` 含 `text/html`）先做一次 HashWX 工作量证明，算完仍然显示拦截页，用来增加攻击者成本；非浏览器照旧返回 JSON 拦截响应。 |
+| C3 | detector 返回未知动作（如 `,`）时，浏览器必须带有效的验证 cookie，否则返回验证页；通过后 `CHALLENGE_PASS_TTL`（默认 5 分钟）内不再验证；同一个 cookie 1 分钟内超过 600 次请求即作废，要求重新验证。非浏览器放行（F6 的 fail-open 对它们仍然成立）。这是仓库所有者对 F4/F6 的有意调整。 |
+| C4 | 默认难度 3,000,000 次哈希（`CHALLENGE_DIFFICULTY`）。HashWX 出错时放行（fail-open）。 |

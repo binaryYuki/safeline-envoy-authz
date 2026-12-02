@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/binaryYuki/safeline-envoy-authz/internal/authz"
+	"github.com/binaryYuki/safeline-envoy-authz/internal/challenge"
 )
 
 // 各配置项的环境变量名。
@@ -23,12 +24,20 @@ const (
 	EnvXFFTrustedHops = "XFF_TRUSTED_HOPS"
 	EnvMaxBodyBytes   = "MAX_BODY_BYTES"
 	EnvLogLevel       = "LOG_LEVEL"
+
+	EnvChallengeSecret     = "CHALLENGE_SECRET"
+	EnvChallengeDifficulty = "CHALLENGE_DIFFICULTY"
+	EnvChallengePassTTL    = "CHALLENGE_PASS_TTL"
 )
 
 const (
 	maxPoolSize     = 1024
 	maxTrustedHops  = 32
 	maxBodyBytesCap = 64 << 20
+
+	maxChallengeDifficulty = 1 << 40
+	minChallengePassTTL    = time.Minute
+	maxChallengePassTTL    = 24 * time.Hour
 )
 
 // Config 是服务的全部配置。
@@ -51,6 +60,12 @@ type Config struct {
 	MaxBodyBytes int
 	// LogLevel 是日志级别。
 	LogLevel slog.Level
+	// ChallengeSecret 是 HashWX 验证的 HMAC 密钥，为空表示不启用验证。所有副本必须相同。
+	ChallengeSecret string
+	// ChallengeDifficulty 是解一次验证平均需要的哈希次数。
+	ChallengeDifficulty uint64
+	// ChallengePassTTL 是通过验证后免验证的时长。
+	ChallengePassTTL time.Duration
 }
 
 // Default 返回各配置项的默认值。
@@ -65,6 +80,9 @@ func Default() Config {
 		XFFTrustedHops: 1,
 		MaxBodyBytes:   131072,
 		LogLevel:       slog.LevelInfo,
+
+		ChallengeDifficulty: challenge.DefaultDifficulty,
+		ChallengePassTTL:    challenge.DefaultPassTTL,
 	}
 }
 
@@ -152,6 +170,38 @@ func FromEnv(getenv func(string) string) (Config, error) {
 			fail(EnvLogLevel, err)
 		} else {
 			cfg.LogLevel = level
+		}
+	}
+
+	if v := getenv(EnvChallengeSecret); v != "" {
+		if len(v) < challenge.MinSecretLen {
+			fail(EnvChallengeSecret, fmt.Errorf("must be at least %d bytes, got %d", challenge.MinSecretLen, len(v)))
+		} else {
+			cfg.ChallengeSecret = v
+		}
+	}
+
+	if v := getenv(EnvChallengeDifficulty); v != "" {
+		n, err := strconv.ParseUint(v, 10, 64)
+		switch {
+		case err != nil:
+			fail(EnvChallengeDifficulty, fmt.Errorf("%q is not an integer", v))
+		case n < 1 || n > maxChallengeDifficulty:
+			fail(EnvChallengeDifficulty, fmt.Errorf("must be between 1 and %d, got %d", uint64(maxChallengeDifficulty), n))
+		default:
+			cfg.ChallengeDifficulty = n
+		}
+	}
+
+	if v := getenv(EnvChallengePassTTL); v != "" {
+		d, err := time.ParseDuration(v)
+		switch {
+		case err != nil:
+			fail(EnvChallengePassTTL, err)
+		case d < minChallengePassTTL || d > maxChallengePassTTL:
+			fail(EnvChallengePassTTL, fmt.Errorf("must be between %s and %s, got %s", minChallengePassTTL, maxChallengePassTTL, d))
+		default:
+			cfg.ChallengePassTTL = d
 		}
 	}
 
